@@ -31,13 +31,16 @@ export async function fetchWordData(word, contextSentence = null, options = {}) 
   const hasValidContext = contextSentence && typeof contextSentence === 'string' && contextSentence.trim().length >= 10
   const pageSentence = hasValidContext ? contextSentence.trim() : null
 
-  const [dictResult, wiktResult, datumuseResult, translationResult, phoneticResult] = await Promise.allSettled([
+  const [dictResult, wiktResult, datumuseResult, translationResult, phoneticResult, aiBundleResult] = await Promise.allSettled([
     fetchDictionaryData(trimmed),
     fetchWiktionaryDefinition(trimmed),
     fetchDatamuseSynonyms(trimmed),
     fetchTranslation(trimmed),
     fetchTurkishPhonetic(trimmed),
+    mode === 'ai' ? fetchGeminiWordBundle(trimmed) : Promise.resolve(null),
   ])
+
+  const aiBundle = aiBundleResult.status === 'fulfilled' ? aiBundleResult.value : null
 
   // Dictionary API
   let phonetic = null
@@ -46,7 +49,7 @@ export async function fetchWordData(word, contextSentence = null, options = {}) 
   let dictSynonyms = []
 
   if (dictResult.status === 'fulfilled') {
-    phonetic      = dictResult.value.phonetic         ?? null
+    phonetic       = dictResult.value.phonetic         ?? null
     dictDefinition = dictResult.value.definition      ?? null
     dictExample   = dictResult.value.example_sentence ?? null
     dictSynonyms  = dictResult.value.synonyms         ?? []
@@ -66,7 +69,7 @@ export async function fetchWordData(word, contextSentence = null, options = {}) 
   }
 
   let definition    = pickBestDefinition(dictDefinition, wiktDefinition)
-  let example_sentence = pageSentence ?? dictExample ?? wiktExample ?? null
+  let example_sentence = pageSentence ?? aiBundle?.ex ?? dictExample ?? wiktExample ?? null
 
   // Check if definition is a grammatical inflection pointer (e.g. "third-person singular simple present indicative of presume")
   const formRegex = /\b(?:third-person|simple past|past participle|present participle|plural|comparative|superlative|indicative|inflection|form) of (?:the )?(?:verb )?(?:noun )?(?:adjective )?([a-zA-Z-]+)/i
@@ -107,27 +110,29 @@ export async function fetchWordData(word, contextSentence = null, options = {}) 
     } catch { /* silent */ }
   }
 
-  // Resolve highest-quality example sentence:
-  // (Gemini AI -> Dictionary -> Wiktionary Wikitext -> Wikipedia -> Tatoeba -> MyMemory -> Dynamic Fallback)
-  example_sentence = await resolveBestSentence(trimmed, lemma, example_sentence)
+  // Resolve example sentence only if neither pageSentence nor AI bundle provided a clean modern one
+  if (!pageSentence && (!aiBundle?.ex || !isCleanModernSentence(aiBundle.ex))) {
+    example_sentence = await resolveBestSentence(trimmed, lemma, example_sentence, mode === 'ai')
+  }
 
-  // AI Translation + AI Ordered Common Synonyms in parallel when mode === 'ai'
+  // AI Translation + AI Ordered Common Synonyms
   const datumuseSynonyms = datumuseResult.status === 'fulfilled' ? (datumuseResult.value ?? []) : []
   const fallbackSynonyms = [...new Set([...dictSynonyms, ...datumuseSynonyms])]
     .filter(s => s && s.toLowerCase() !== trimmed)
 
-  let turkish_translation = null
-  let aiSynonyms = []
+  let turkish_translation = aiBundle?.tr || null
+  let aiSynonyms = Array.isArray(aiBundle?.syn) ? aiBundle.syn : []
 
-  if (mode === 'ai') {
+  // If bundle partially missed in AI mode, fill only missing parts
+  if (mode === 'ai' && (!turkish_translation || aiSynonyms.length === 0)) {
     const [aiTransRes, aiSynRes] = await Promise.allSettled([
-      fetchGeminiTranslation(trimmed),
-      fetchGeminiSynonyms(trimmed),
+      !turkish_translation ? fetchGeminiTranslation(trimmed) : Promise.resolve(turkish_translation),
+      aiSynonyms.length === 0 ? fetchGeminiSynonyms(trimmed) : Promise.resolve(aiSynonyms),
     ])
-    if (aiTransRes.status === 'fulfilled' && aiTransRes.value) {
+    if (!turkish_translation && aiTransRes.status === 'fulfilled' && aiTransRes.value) {
       turkish_translation = aiTransRes.value
     }
-    if (aiSynRes.status === 'fulfilled' && Array.isArray(aiSynRes.value)) {
+    if (aiSynonyms.length === 0 && aiSynRes.status === 'fulfilled' && Array.isArray(aiSynRes.value)) {
       aiSynonyms = aiSynRes.value
     }
   }
@@ -638,83 +643,43 @@ export function setGeminiApiKey(key) {
   }
 }
 
+const GEMINI_MODELS = [
+  'gemini-3-flash-preview',
+  'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-flash-latest'
+]
+
 async function fetchGeminiSentence(word, apiKey) {
   if (!apiKey || typeof apiKey !== 'string' || apiKey.trim().length < 8) return null
   const key = apiKey.trim()
-  // Short, clear, easy-to-memorize sentence prompt
   const prompt = `Write a short, simple, modern English example sentence (maximum 10 to 14 words) clearly using the word "${word}". Keep it natural and very easy to memorize for English learners. Do NOT write long or complex academic sentences. Do NOT use archaic words (like thou, didst, etc.). Return ONLY the sentence itself, without quotation marks, translation, markdown, or extra explanations.`
 
-  // Valid Google AI Studio models in fallback order
-  const models = [
-    'gemini-3.5-flash-lite',
-    'gemini-flash-lite-latest',
-    'gemini-3.1-flash-lite',
-    'gemini-3.5-flash',
-    'gemini-3.8-flash',
-    'gemini-3.7-flash',
-    'gemini-3.6-flash'
-  ]
-  for (const model of models) {
-    try {
-      const res = await fetchWithTimeout(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
-        5000,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: {
-              temperature: 0.3,
-              maxOutputTokens: 200
-            }
-          })
-        }
-      )
-      if (!res.ok) continue
-      const data = await res.json()
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim()
-      if (text && text.length >= 10 && text.length <= 180) {
-        const clean = text.replace(/^["'`]+|["'`]+$/g, '').trim()
-        if (isCleanModernSentence(clean)) {
-          return clean
-        }
-        if (/^[A-Z]/.test(clean) && !/\b(thou|thee|thy|thine|didst|doth|hath)\b/i.test(clean)) {
-          return clean
-        }
-      }
-    } catch {
-      continue
+  const text = await callGeminiPrompt(prompt, key, { temperature: 0.3, maxOutputTokens: 600 })
+  if (text && text.length >= 10 && text.length <= 180) {
+    const clean = text.replace(/^["'`]+|["'`]+$/g, '').trim()
+    if (isCleanModernSentence(clean)) return clean
+    if (/^[A-Z]/.test(clean) && !/\b(thou|thee|thy|thine|didst|doth|hath)\b/i.test(clean)) {
+      return clean
     }
   }
   return null
 }
 
-const GEMINI_MODELS = [
-  'gemini-3.5-flash-lite',
-  'gemini-flash-lite-latest',
-  'gemini-3.1-flash-lite',
-  'gemini-3.5-flash',
-  'gemini-3.8-flash',
-  'gemini-3.7-flash',
-  'gemini-3.6-flash'
-]
-
-async function callGeminiPrompt(prompt, key, { temperature = 0.1, maxOutputTokens = 400 } = {}) {
+async function callGeminiPrompt(prompt, key, { temperature = 0.1, maxOutputTokens = 1000, responseMimeType = null } = {}) {
   for (const model of GEMINI_MODELS) {
     try {
+      const generationConfig = { temperature, maxOutputTokens }
+      if (responseMimeType) generationConfig.responseMimeType = responseMimeType
       const res = await fetchWithTimeout(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
-        5000,
+        16000,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: {
-              temperature,
-              maxOutputTokens
-            }
+            generationConfig
           })
         }
       )
@@ -729,23 +694,10 @@ async function callGeminiPrompt(prompt, key, { temperature = 0.1, maxOutputToken
   return null
 }
 
-// ── Gemini AI Translation Generator (Top 4 Meanings) ─────────────────────────
-export async function fetchGeminiTranslation(word, apiKey = null) {
-  const key = (apiKey || getGeminiApiKey() || '').trim()
-  if (!key || key.length < 8) return null
-
-  const prompt = `İngilizce "${word}" kelimesinin Türkçe'de en sık kullanılan ve en yaygın 4 temel karşılığını yaz.
-SADECE Türkçe karşılıkları aralarına virgül koyarak yaz.
-Format örneği: anlam1, anlam2, anlam3, anlam4
-Asla başlık, selamlama, numara veya İngilizce açıklama yazma.`
-
-  const text = await callGeminiPrompt(prompt, key, { temperature: 0.1, maxOutputTokens: 1000 })
-  if (!text) return null
-
-  let clean = text.replace(/```[a-z]*\n?/gi, '').replace(/```/g, '').trim()
-  if (clean.includes(':')) {
-    clean = clean.slice(clean.lastIndexOf(':') + 1).trim()
-  }
+function cleanTurkishMeanings(raw) {
+  if (!raw || typeof raw !== 'string') return null
+  let clean = raw.replace(/```[a-z]*\n?/gi, '').replace(/```/g, '').trim()
+  if (clean.includes(':')) clean = clean.slice(clean.lastIndexOf(':') + 1).trim()
   clean = clean.replace(/^(top\s*\d+|here\s+are|turkish\s+meanings?|anlamlar|türkçe|karşılıklar)[^\n,;]*/gi, '').trim()
 
   const parts = clean
@@ -761,43 +713,28 @@ Asla başlık, selamlama, numara veya İngilizce açıklama yazma.`
   return parts.length > 0 ? parts.slice(0, 4).join(', ') : null
 }
 
-// ── Gemini AI Synonyms Generator (Top 5 Distinct Common Synonyms, Ordered) ──
-export async function fetchGeminiSynonyms(word, apiKey = null) {
-  const key = (apiKey || getGeminiApiKey() || '').trim()
-  if (!key || key.length < 8) return []
+function cleanSynonymsList(rawList, targetWord) {
+  const arr = Array.isArray(rawList)
+    ? rawList
+    : String(rawList || '')
+        .replace(/```[a-z]*\n?/gi, '')
+        .replace(/```/g, '')
+        .replace(/^.*:/, '')
+        .replace(/^(synonyms?|eş\s*anlamlılar?|here\s+are)[^\n,;]*/gi, '')
+        .split(/[,;\n\r]+/)
 
-  const prompt = `List the 5 most commonly used, distinct English synonyms for the English word "${word}", ordered strictly from most common and widely used to least common.
-Rules:
-- Return ONLY the English synonyms separated by commas (example: syn1, syn2, syn3, syn4, syn5).
-- Do NOT include "${word}" itself, near-identical inflections of "${word}", or antonyms.
-- Choose genuinely distinct, practical synonyms learners encounter often.
-- Do NOT write headings, numbers, parentheses, Turkish text, or explanations.`
-
-  const text = await callGeminiPrompt(prompt, key, { temperature: 0.1, maxOutputTokens: 300 })
-  if (!text) return []
-
-  let clean = text.replace(/```[a-z]*\n?/gi, '').replace(/```/g, '').trim()
-  if (clean.includes(':')) {
-    clean = clean.slice(clean.lastIndexOf(':') + 1).trim()
-  }
-  clean = clean.replace(/^(synonyms?|eş\s*anlamlılar?|here\s+are)[^\n,;]*/gi, '').trim()
-
-  const targetLower = (word || '').trim().toLowerCase()
+  const targetLower = (targetWord || '').trim().toLowerCase()
   const seen = new Set()
   const result = []
 
-  const parts = clean
-    .split(/[,;\n\r]+/)
-    .map(p =>
-      p
-        .replace(/^\d+[\.\)\-:]\s*/, '')
-        .replace(/^[•\-\*]\s*/, '')
-        .replace(/\([^)]*\)/g, '')
-        .replace(/^["'`]+|["'`]+$/g, '')
-        .trim()
-    )
+  for (const item of arr) {
+    const part = String(item || '')
+      .replace(/^\d+[\.\)\-:]\s*/, '')
+      .replace(/^[•\-\*]\s*/, '')
+      .replace(/\([^)]*\)/g, '')
+      .replace(/^["'`]+|["'`]+$/g, '')
+      .trim()
 
-  for (const part of parts) {
     if (!part || part.length < 2 || part.length > 35) continue
     if (!/^[a-zA-Z\s'-]+$/.test(part)) continue
     if (/^(synonym|synonyms|antonym|antonyms|here are|none|n\/a)$/i.test(part)) continue
@@ -810,6 +747,68 @@ Rules:
   }
 
   return result
+}
+
+// ── Single Unified Fast + Accurate AI Bundle (TR + Ordered Synonyms + Example) ─
+export async function fetchGeminiWordBundle(word, apiKey = null) {
+  const key = (apiKey || getGeminiApiKey() || '').trim()
+  if (!key || key.length < 8) return null
+
+  const prompt = `For the English word "${word}", reply strictly in JSON with exact keys:
+- "tr": 4 most common, natural Turkish meanings comma-separated (no numbering or English words).
+- "syn": array of 5 most commonly used, genuinely distinct English synonyms for "${word}", ordered strictly from most common to least common (exclude "${word}" itself, inflections, and antonyms).
+- "ex": one short, natural, modern English example sentence (10-14 words max) clearly using "${word}" (no archaic words).`
+
+  const raw = await callGeminiPrompt(prompt, key, {
+    temperature: 0.1,
+    maxOutputTokens: 1200,
+    responseMimeType: 'application/json'
+  })
+  if (!raw) return null
+
+  try {
+    const cleaned = raw.replace(/^```json\s*/i, '').replace(/```$/i, '').trim()
+    const parsed = JSON.parse(cleaned)
+    const tr = cleanTurkishMeanings(parsed?.tr)
+    const syn = cleanSynonymsList(parsed?.syn, word)
+    let ex = typeof parsed?.ex === 'string' ? parsed.ex.replace(/^["'`]+|["'`]+$/g, '').trim() : null
+    if (ex && !isCleanModernSentence(ex) && !/^[A-Z]/.test(ex)) ex = null
+    if (!tr && syn.length === 0 && !ex) return null
+    return { tr, syn, ex }
+  } catch {
+    return null
+  }
+}
+
+// ── Gemini AI Translation Generator (Top 4 Meanings) ─────────────────────────
+export async function fetchGeminiTranslation(word, apiKey = null) {
+  const key = (apiKey || getGeminiApiKey() || '').trim()
+  if (!key || key.length < 8) return null
+
+  const prompt = `İngilizce "${word}" kelimesinin Türkçe'de en sık kullanılan ve en yaygın 4 temel karşılığını yaz.
+SADECE Türkçe karşılıkları aralarına virgül koyarak yaz.
+Format örneği: anlam1, anlam2, anlam3, anlam4
+Asla başlık, selamlama, numara veya İngilizce açıklama yazma.`
+
+  const text = await callGeminiPrompt(prompt, key, { temperature: 0.1, maxOutputTokens: 1000 })
+  return cleanTurkishMeanings(text)
+}
+
+// ── Gemini AI Synonyms Generator (Top 5 Distinct Common Synonyms, Ordered) ──
+export async function fetchGeminiSynonyms(word, apiKey = null) {
+  const key = (apiKey || getGeminiApiKey() || '').trim()
+  if (!key || key.length < 8) return []
+
+  const prompt = `List the 5 most commonly used, distinct English synonyms for the English word "${word}", ordered strictly from most common and widely used to least common.
+Rules:
+- Return ONLY the English synonyms separated by commas (example: syn1, syn2, syn3, syn4, syn5).
+- Do NOT include "${word}" itself, near-identical inflections of "${word}", or antonyms.
+- Choose genuinely distinct, practical synonyms learners encounter often.
+- Do NOT write headings, numbers, parentheses, Turkish text, or explanations.`
+
+  const text = await callGeminiPrompt(prompt, key, { temperature: 0.1, maxOutputTokens: 900 })
+  if (!text) return []
+  return cleanSynonymsList(text, word)
 }
 
 // ── Wiktionary Wikitext Usage Examples ────────────────────────────────────────
@@ -995,12 +994,14 @@ function generateFallbackSentence(word) {
 }
 
 // ── Universal Sentence Resolver ───────────────────────────────────────────────
-async function resolveBestSentence(word, lemma = null, initialExample = null) {
+async function resolveBestSentence(word, lemma = null, initialExample = null, tryAi = true) {
   // 1. Gemini AI (Highest quality, context-aware short sentence)
-  const geminiKey = getGeminiApiKey()
-  if (geminiKey) {
-    const aiSentence = await fetchGeminiSentence(word, geminiKey)
-    if (aiSentence) return aiSentence
+  if (tryAi) {
+    const geminiKey = getGeminiApiKey()
+    if (geminiKey) {
+      const aiSentence = await fetchGeminiSentence(word, geminiKey)
+      if (aiSentence) return aiSentence
+    }
   }
 
   // 2. Initial example (from dictionary) if valid, modern and not a generic fallback
