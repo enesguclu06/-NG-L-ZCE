@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { fetchWordData, getTranslationMode, setTranslationMode, fetchGeminiTranslation, fetchTranslation } from '../lib/api'
+import { fetchWordData, getTranslationMode, setTranslationMode, fetchGeminiTranslation, fetchGeminiSynonyms, fetchTranslation } from '../lib/api'
 import { playAudio } from '../lib/audio'
 import { useWords } from '../hooks/useWords'
 import { useDecks } from '../hooks/useDecks'
@@ -9,6 +9,7 @@ const EMPTY_FORM = {
   english_word: '',
   phonetic: '',
   definition: '',
+  synonyms: [],
   turkish_translation: '',
   example_sentence: '',
   deck_id: '',
@@ -24,6 +25,7 @@ export default function AddWordPage() {
   const [saving, setSaving] = useState(false)
   const [translationMode, setTranslationModeState] = useState(getTranslationMode)
   const [switchingTrans, setSwitchingTrans] = useState(false)
+  const [fetchingSyns, setFetchingSyns] = useState(false)
   const [backgroundTasks, setBackgroundTasks] = useState([])
 
   const { addWord } = useWords()
@@ -172,6 +174,25 @@ export default function AddWordPage() {
       showToast(err.message || 'Çeviri getirilemedi', 'error')
     } finally {
       setSwitchingTrans(false)
+    }
+  }
+
+  async function handleRefreshAiSynonyms() {
+    const word = form.english_word.trim()
+    if (!word || fetchingSyns) return
+    setFetchingSyns(true)
+    try {
+      const syns = await fetchGeminiSynonyms(word)
+      if (syns && syns.length > 0) {
+        setForm(f => ({ ...f, synonyms: syns }))
+        showToast('✨ AI tarafından en yaygın eş anlamlılar getirildi', 'success')
+      } else {
+        showToast('AI eş anlamlıları alınamadı', 'error')
+      }
+    } catch (err) {
+      showToast(err.message || 'Eş anlamlılar getirilemedi', 'error')
+    } finally {
+      setFetchingSyns(false)
     }
   }
 
@@ -387,6 +408,27 @@ export default function AddWordPage() {
 
           {/* Editable fields */}
           <div className="space-y-4">
+            <Field label="Eş Anlamlılar (AI En Yaygınlar · virgülle ayır)" id="field-synonyms">
+              <div className="flex items-center gap-1.5 mb-2">
+                <button
+                  type="button"
+                  disabled={fetchingSyns}
+                  onClick={handleRefreshAiSynonyms}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/35 hover:bg-cyan-500/25 transition-all flex items-center gap-1 disabled:opacity-50"
+                  title="Gemini AI ile en çok kullanılan farklı eş anlamlıları sırayla getir"
+                >
+                  <span>✨</span> {fetchingSyns ? 'Getiriliyor...' : 'AI (En Yaygın Eş Anlamlılar)'}
+                </button>
+              </div>
+              <input
+                id="input-synonyms"
+                className="input-base border-cyan-500/30 text-cyan-200 font-semibold focus:border-cyan-400"
+                value={synonymsDisplay}
+                onChange={e => setForm(f => ({ ...f, synonyms: e.target.value.split(',').map(s => s.trim()).filter(Boolean) }))}
+                placeholder="brief, fleeting, transient..."
+              />
+            </Field>
+
             <Field label="Türkçe Çeviri" id="field-translation">
               <div className="flex items-center gap-1.5 mb-2">
                 <button
@@ -413,7 +455,7 @@ export default function AddWordPage() {
               </div>
               <input
                 id="input-translation"
-                className="input-base"
+                className="input-base text-primary-200 font-semibold"
                 value={form.turkish_translation}
                 onChange={e => setForm(f => ({ ...f, turkish_translation: e.target.value }))}
                 placeholder="Türkçe karşılığı (örn: anlam1, anlam2, anlam3, anlam4)"
@@ -437,16 +479,6 @@ export default function AddWordPage() {
                 value={form.example_sentence}
                 onChange={e => setForm(f => ({ ...f, example_sentence: e.target.value }))}
                 placeholder="She flashed a quick, ephemeral smile."
-              />
-            </Field>
-
-            <Field label="Eş Anlamlılar (virgülle ayır)" id="field-synonyms">
-              <input
-                id="input-synonyms"
-                className="input-base"
-                value={synonymsDisplay}
-                onChange={e => setForm(f => ({ ...f, synonyms: e.target.value.split(',').map(s => s.trim()).filter(Boolean) }))}
-                placeholder="brief, fleeting, transient..."
               />
             </Field>
 

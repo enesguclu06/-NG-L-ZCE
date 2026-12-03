@@ -114,17 +114,36 @@ export async function fetchWordData(word, contextSentence = null, mode = null) {
   example_sentence = await resolveBestSentence(trimmed, lemma, example_sentence)
 
   const datumuseSynonyms = datumuseResult.status === 'fulfilled' ? (datumuseResult.value ?? []) : []
-  const synonyms = [...new Set([...datumuseSynonyms, ...dictSynonyms])].slice(0, 10)
+  const fallbackSynonyms = [...new Set([...dictSynonyms, ...datumuseSynonyms])]
+    .filter(s => s && s.toLowerCase() !== trimmed)
 
-  // Translation: Use AI top 4 meanings if selectedMode === 'ai', otherwise classic dictionary
+  // Translation & Ordered Common Synonyms: Use AI in parallel if selectedMode === 'ai'
   let turkish_translation = null
+  let aiSynonyms = []
   if (selectedMode === 'ai') {
-    try {
-      const aiTrans = await fetchGeminiTranslation(trimmed)
-      if (aiTrans) {
-        turkish_translation = aiTrans
-      }
-    } catch { /* fallback to classic */ }
+    const [aiTransRes, aiSynRes] = await Promise.allSettled([
+      fetchGeminiTranslation(trimmed),
+      fetchGeminiSynonyms(trimmed),
+    ])
+    if (aiTransRes.status === 'fulfilled' && aiTransRes.value) {
+      turkish_translation = aiTransRes.value
+    }
+    if (aiSynRes.status === 'fulfilled' && Array.isArray(aiSynRes.value)) {
+      aiSynonyms = aiSynRes.value
+    }
+  }
+
+  let synonyms = []
+  if (aiSynonyms.length >= 2) {
+    synonyms = aiSynonyms.slice(0, 6)
+  } else if (aiSynonyms.length > 0) {
+    const seen = new Set(aiSynonyms.map(s => s.toLowerCase()))
+    synonyms = [
+      ...aiSynonyms,
+      ...fallbackSynonyms.filter(s => !seen.has(s.toLowerCase()))
+    ].slice(0, 6)
+  } else {
+    synonyms = fallbackSynonyms.slice(0, 8)
   }
 
   if (!turkish_translation) {
@@ -651,6 +670,43 @@ async function fetchGeminiSentence(word) {
   return null
 }
 
+const EXT_GEMINI_MODELS = [
+  'gemini-flash-lite-latest',
+  'gemini-flash-latest',
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
+  'gemini-2.5-flash'
+]
+
+async function callExtGeminiPrompt(prompt, key, { temperature = 0.1, maxOutputTokens = 400 } = {}) {
+  for (const model of EXT_GEMINI_MODELS) {
+    try {
+      const res = await fetchWithTimeout(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
+        5000,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: {
+              temperature,
+              maxOutputTokens
+            }
+          })
+        }
+      )
+      if (!res.ok) continue
+      const data = await res.json()
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim()
+      if (text) return text
+    } catch {
+      continue
+    }
+  }
+  return null
+}
+
 // ── Gemini AI Translation Generator (Top 4 Meanings) ─────────────────────────
 export async function fetchGeminiTranslation(word, apiKey = null) {
   const key = await getEffectiveGeminiKey(apiKey)
@@ -664,61 +720,82 @@ SADECE Türkçe karşılıkları aralarına virgül koyarak yaz.
 Format örneği: anlam1, anlam2, anlam3, anlam4
 Asla başlık, selamlama, numara veya İngilizce açıklama yazma.`
 
-  const models = [
-    'gemini-flash-lite-latest',
-    'gemini-flash-latest',
-    'gemini-3.5-flash-lite',
-    'gemini-3.8-flash',
-    'gemini-2.5-flash'
-  ]
-  for (const model of models) {
-    try {
-      const res = await fetchWithTimeout(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
-        5000,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: {
-              temperature: 0.1,
-              maxOutputTokens: 1000
-            }
-          })
-        }
-      )
-      if (!res.ok) continue
-      const data = await res.json()
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim()
-      if (text) {
-        let clean = text.replace(/```[a-z]*\n?/gi, '').replace(/```/g, '').trim()
-        if (clean.includes(':')) {
-          clean = clean.slice(clean.lastIndexOf(':') + 1).trim()
-        }
-        clean = clean.replace(/^(top\s*\d+|here\s+are|turkish\s+meanings?|anlamlar|türkçe|karşılıklar)[^\n,;]*/gi, '').trim()
+  const text = await callExtGeminiPrompt(prompt, key, { temperature: 0.1, maxOutputTokens: 1000 })
+  if (!text) return null
 
-        const parts = clean
-          .split(/[,;\n\r]+/)
-          .map(p => p.replace(/^\d+[\.\)\-:]\s*/, '').replace(/^[•\-\*]\s*/, '').replace(/^["'`]+|["'`]+$/g, '').trim())
-          .filter(p => {
-            if (!p || p.length < 2 || p.length > 40) return false
-            if (/^(top\s*\d|meaning|turkish|translation|words?|here\s+are|anlam|kelime)/i.test(p)) return false
-            if (/^(the|a|an|is|are|of|in|to)\b/i.test(p)) return false
-            return true
-          })
+  let clean = text.replace(/```[a-z]*\n?/gi, '').replace(/```/g, '').trim()
+  if (clean.includes(':')) {
+    clean = clean.slice(clean.lastIndexOf(':') + 1).trim()
+  }
+  clean = clean.replace(/^(top\s*\d+|here\s+are|turkish\s+meanings?|anlamlar|türkçe|karşılıklar)[^\n,;]*/gi, '').trim()
 
-        if (parts.length > 0) {
-          const result = parts.slice(0, 4).join(', ')
-          console.log(`[YDH Extension] Gemini AI translation for "${word}": ${result}`)
-          return result
-        }
-      }
-    } catch {
-      continue
-    }
+  const parts = clean
+    .split(/[,;\n\r]+/)
+    .map(p => p.replace(/^\d+[\.\)\-:]\s*/, '').replace(/^[•\-\*]\s*/, '').replace(/^["'`]+|["'`]+$/g, '').trim())
+    .filter(p => {
+      if (!p || p.length < 2 || p.length > 40) return false
+      if (/^(top\s*\d|meaning|turkish|translation|words?|here\s+are|anlam|kelime)/i.test(p)) return false
+      if (/^(the|a|an|is|are|of|in|to)\b/i.test(p)) return false
+      return true
+    })
+
+  if (parts.length > 0) {
+    const result = parts.slice(0, 4).join(', ')
+    console.log(`[YDH Extension] Gemini AI translation for "${word}": ${result}`)
+    return result
   }
   return null
+}
+
+// ── Gemini AI Synonyms Generator (Top 5 Distinct Common Synonyms, Ordered) ──
+export async function fetchGeminiSynonyms(word, apiKey = null) {
+  const key = await getEffectiveGeminiKey(apiKey)
+  if (!key) return []
+
+  const prompt = `List the 5 most commonly used, distinct English synonyms for the English word "${word}", ordered strictly from most common and widely used to least common.
+Rules:
+- Return ONLY the English synonyms separated by commas (example: syn1, syn2, syn3, syn4, syn5).
+- Do NOT include "${word}" itself, near-identical inflections of "${word}", or antonyms.
+- Choose genuinely distinct, practical synonyms learners encounter often.
+- Do NOT write headings, numbers, parentheses, Turkish text, or explanations.`
+
+  const text = await callExtGeminiPrompt(prompt, key, { temperature: 0.1, maxOutputTokens: 300 })
+  if (!text) return []
+
+  let clean = text.replace(/```[a-z]*\n?/gi, '').replace(/```/g, '').trim()
+  if (clean.includes(':')) {
+    clean = clean.slice(clean.lastIndexOf(':') + 1).trim()
+  }
+  clean = clean.replace(/^(synonyms?|eş\s*anlamlılar?|here\s+are)[^\n,;]*/gi, '').trim()
+
+  const targetLower = (word || '').trim().toLowerCase()
+  const seen = new Set()
+  const result = []
+
+  const parts = clean
+    .split(/[,;\n\r]+/)
+    .map(p =>
+      p
+        .replace(/^\d+[\.\)\-:]\s*/, '')
+        .replace(/^[•\-\*]\s*/, '')
+        .replace(/\([^)]*\)/g, '')
+        .replace(/^["'`]+|["'`]+$/g, '')
+        .trim()
+    )
+
+  for (const part of parts) {
+    if (!part || part.length < 2 || part.length > 35) continue
+    if (!/^[a-zA-Z\s'-]+$/.test(part)) continue
+    if (/^(synonym|synonyms|antonym|antonyms|here are|none|n\/a)$/i.test(part)) continue
+    if (part.split(/\s+/).length > 3) continue
+    const lower = part.toLowerCase()
+    if (lower === targetLower || seen.has(lower)) continue
+    seen.add(lower)
+    result.push(lower)
+    if (result.length >= 6) break
+  }
+
+  return result
 }
 
 // ── Gemini AI Movie Subtitle / Sentence Translation ─────────────────────────

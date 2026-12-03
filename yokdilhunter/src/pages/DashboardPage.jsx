@@ -701,7 +701,12 @@ export default function DashboardPage() {
                 <div key={word.id} className="flex justify-between items-center p-2.5 rounded-xl bg-base-900 border border-white/5">
                   <div className="min-w-0 pr-2">
                     <div className="font-bold text-white text-xs truncate">{word.english_word}</div>
-                    <div className="text-[11px] text-slate-400 truncate">
+                    {Array.isArray(word.synonyms) && word.synonyms.length > 0 && (
+                      <div className="text-[11px] font-semibold text-cyan-300 truncate">
+                        {word.synonyms.slice(0, 4).join(', ')}
+                      </div>
+                    )}
+                    <div className="text-[11px] text-primary-300/90 font-medium truncate">
                       {word.turkish_translation || 'Çeviri yok'}
                     </div>
                   </div>

@@ -1,13 +1,13 @@
 import { useState, useEffect } from 'react'
 import { playAudio } from '../../lib/audio'
-import { fetchExampleSentence } from '../../lib/api'
+import { fetchExampleSentence, fetchGeminiSynonyms } from '../../lib/api'
 import { PronunciationModal } from '../words/PronunciationModal'
 
 /**
  * FlashCard — 3D flip card for review mode.
  *
  * Front: English word + phonetic + tap prompt
- * Back:  Turkish translation + definition + synonyms + difficulty buttons
+ * Back:  Synonyms (above Turkish) + Turkish translation + example + definition + difficulty buttons
  */
 export function FlashCard({
   word,
@@ -21,8 +21,10 @@ export function FlashCard({
   onToggleAutoSpeak,
 }) {
   const [fetchingExample, setFetchingExample] = useState(false)
+  const [fetchingSynonyms, setFetchingSynonyms] = useState(false)
   const [showPronounce, setShowPronounce] = useState(false)
   const [backExample, setBackExample] = useState(word?.example_sentence ?? '')
+  const [backSynonyms, setBackSynonyms] = useState(Array.isArray(word?.synonyms) ? word.synonyms : [])
 
   // Otomatik ses çalma: Kart değiştiğinde (yeni kelimeye geçildiğinde) çalışır
   useEffect(() => {
@@ -39,7 +41,30 @@ export function FlashCard({
     setBackExample(word?.example_sentence ?? '')
   }, [word?.id, word?.example_sentence])
 
-  const synonymsArr = Array.isArray(word?.synonyms) ? word.synonyms : []
+  useEffect(() => {
+    setBackSynonyms(Array.isArray(word?.synonyms) ? word.synonyms : [])
+  }, [word?.id, word?.synonyms])
+
+  const synonymsArr = backSynonyms
+
+  async function handleFetchSynonyms(e) {
+    e?.stopPropagation()
+    if (fetchingSynonyms || !word) return
+    setFetchingSynonyms(true)
+    try {
+      const syns = await fetchGeminiSynonyms(word.english_word)
+      if (syns && syns.length > 0) {
+        setBackSynonyms(syns)
+        if (onUpdateWord) {
+          await onUpdateWord(word.id, { synonyms: syns })
+        }
+      }
+    } catch (err) {
+      console.error(err)
+    } finally {
+      setFetchingSynonyms(false)
+    }
+  }
 
   async function handleFetchExample(e) {
     e?.stopPropagation()
@@ -263,6 +288,35 @@ export function FlashCard({
             )}
           </div>
 
+          {/* Synonyms — Prominent & Above Turkish Translation */}
+          {synonymsArr.length > 0 ? (
+            <div className="mb-3.5">
+              <p className="text-xs font-semibold text-cyan-400 uppercase tracking-wider mb-1.5">Eş Anlamlılar</p>
+              <div className="flex flex-wrap gap-2">
+                {synonymsArr.slice(0, 6).map((syn, i) => (
+                  <span
+                    key={i}
+                    className="px-3 py-1 rounded-xl bg-cyan-500/15 text-cyan-300 text-base sm:text-xl font-bold border border-cyan-400/35 shadow-sm"
+                  >
+                    {syn}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="mb-3">
+              <p className="text-xs font-semibold text-cyan-400/80 uppercase tracking-wider mb-1">Eş Anlamlılar</p>
+              <button
+                type="button"
+                onClick={handleFetchSynonyms}
+                disabled={fetchingSynonyms}
+                className="inline-flex items-center gap-1.5 text-xs text-cyan-300 hover:text-cyan-200 bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 px-2.5 py-1 rounded-md transition-all shadow-sm"
+              >
+                {fetchingSynonyms ? '⏳ Eş anlamlılar getiriliyor...' : '✨ AI Eş Anlamlı Getir'}
+              </button>
+            </div>
+          )}
+
           {/* Turkish translation */}
           {word.turkish_translation && (
             <div className="mb-3">
@@ -296,20 +350,6 @@ export function FlashCard({
             <div className="mb-3">
               <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">Tanım</p>
               <p className="text-slate-300 text-sm leading-relaxed">{word.definition}</p>
-            </div>
-          )}
-
-          {/* Synonyms */}
-          {synonymsArr.length > 0 && (
-            <div className="mb-3">
-              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">Eş Anlamlılar</p>
-              <div className="flex flex-wrap gap-1.5">
-                {synonymsArr.slice(0, 6).map((syn, i) => (
-                  <span key={i} className="px-2 py-0.5 rounded-full bg-base-700 text-slate-300 text-xs border border-white/[0.05]">
-                    {syn}
-                  </span>
-                ))}
-              </div>
             </div>
           )}
 

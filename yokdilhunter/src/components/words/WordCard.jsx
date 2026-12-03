@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { playAudio } from '../../lib/audio'
-import { fetchExampleSentence } from '../../lib/api'
+import { fetchExampleSentence, fetchGeminiSynonyms } from '../../lib/api'
 import { recordReviewLog } from '../../lib/reviewHistory'
 import { PronunciationModal } from './PronunciationModal'
 
@@ -30,6 +30,26 @@ export function WordCard({ word, onDelete, onUpdate, decks = [] }) {
   })
   const [saving, setSaving] = useState(false)
   const [fetchingExample, setFetchingExample] = useState(false)
+  const [fetchingSynonyms, setFetchingSynonyms] = useState(false)
+
+  async function handleAutoFetchSynonyms() {
+    if (fetchingSynonyms) return
+    setFetchingSynonyms(true)
+    try {
+      const syns = await fetchGeminiSynonyms(word.english_word)
+      if (syns && syns.length > 0) {
+        if (editing) {
+          setEditForm(f => ({ ...f, synonyms: syns.join(', ') }))
+        } else {
+          await onUpdate(word.id, { synonyms: syns })
+        }
+      }
+    } catch (e) {
+      console.error(e)
+    } finally {
+      setFetchingSynonyms(false)
+    }
+  }
 
   async function handleAutoFetchExample() {
     if (fetchingExample) return
@@ -224,13 +244,23 @@ export function WordCard({ word, onDelete, onUpdate, decks = [] }) {
               {fetchingExample ? '⏳ Aranıyor...' : '✨ Otomatik Getir'}
             </button>
           </div>
-          <input
-            id={`edit-synonyms-${word.id}`}
-            className="input-base text-sm"
-            value={editForm.synonyms}
-            onChange={e => setEditForm(f => ({ ...f, synonyms: e.target.value }))}
-            placeholder="Eş anlamlılar (virgülle)"
-          />
+          <div className="relative">
+            <input
+              id={`edit-synonyms-${word.id}`}
+              className="input-base text-sm pr-24"
+              value={editForm.synonyms}
+              onChange={e => setEditForm(f => ({ ...f, synonyms: e.target.value }))}
+              placeholder="Eş anlamlılar (virgülle)"
+            />
+            <button
+              type="button"
+              onClick={handleAutoFetchSynonyms}
+              disabled={fetchingSynonyms}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-cyan-300 hover:text-cyan-200 bg-cyan-500/15 hover:bg-cyan-500/25 px-2 py-1 rounded border border-cyan-500/30 transition-colors"
+            >
+              {fetchingSynonyms ? '⏳...' : '✨ AI Getir'}
+            </button>
+          </div>
           <select
             className="input-base text-sm cursor-pointer appearance-none"
             value={editForm.deck_id}
@@ -256,8 +286,26 @@ export function WordCard({ word, onDelete, onUpdate, decks = [] }) {
       ) : (
         /* ── Word Details ── */
         <div className="space-y-2">
+          {/* Synonyms — Prominent & Above Turkish Translation */}
+          {synonymsArr.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
+              {synonymsArr.slice(0, 6).map((syn, i) => (
+                <span
+                  key={i}
+                  className="px-2.5 py-0.5 rounded-lg bg-cyan-500/15 text-cyan-300 text-sm sm:text-base font-bold border border-cyan-400/35"
+                >
+                  {syn}
+                </span>
+              ))}
+              {synonymsArr.length > 6 && (
+                <span className="px-2 py-0.5 rounded-lg bg-cyan-500/10 text-cyan-400/80 text-xs font-semibold border border-cyan-400/20">
+                  +{synonymsArr.length - 6}
+                </span>
+              )}
+            </div>
+          )}
           {word.turkish_translation && (
-            <p className="text-primary-300 font-semibold text-base">{word.turkish_translation}</p>
+            <p className="text-primary-300 font-bold text-base sm:text-lg">{word.turkish_translation}</p>
           )}
           {word.definition && (
             <p className="text-slate-400 text-sm leading-relaxed line-clamp-2">{word.definition}</p>
@@ -281,20 +329,6 @@ export function WordCard({ word, onDelete, onUpdate, decks = [] }) {
                   <span>✨ Örnek Cümle Ekle</span>
                 )}
               </button>
-            </div>
-          )}
-          {synonymsArr.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 pt-1">
-              {synonymsArr.slice(0, 5).map((syn, i) => (
-                <span key={i} className="px-2 py-0.5 rounded-full bg-base-700 text-slate-400 text-xs font-medium border border-white/[0.05]">
-                  {syn}
-                </span>
-              ))}
-              {synonymsArr.length > 5 && (
-                <span className="px-2 py-0.5 rounded-full bg-base-700 text-slate-500 text-xs">
-                  +{synonymsArr.length - 5}
-                </span>
-              )}
             </div>
           )}
 

@@ -47,7 +47,9 @@ function isPlayerControlOrUI(el) {
       el.id === 'ydh-sub-translation-bar' ||
       el.closest?.('#ydh-sub-translation-bar') ||
       el.id === 'ydh-nav-controls' ||
-      el.closest?.('#ydh-nav-controls')) {
+      el.closest?.('#ydh-nav-controls') ||
+      el.id === 'ydh-nav-expand-tab' ||
+      el.closest?.('#ydh-nav-expand-tab')) {
     return false;
   }
 
@@ -2466,10 +2468,18 @@ function repeatCurrentSubtitle() {
 function ensureNavControls() {
   const container = getAppRoot();
   let controls = document.getElementById('ydh-nav-controls');
+  let expandTab = document.getElementById('ydh-nav-expand-tab');
+
   if (!controls) {
     controls = document.createElement('div');
     controls.id = 'ydh-nav-controls';
     controls.innerHTML = `
+      <button type="button" class="ydh-nav-btn ydh-nav-collapse" title="Menüyü Sola Gizle">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="15 18 9 12 15 6"></polyline>
+        </svg>
+      </button>
+      <div class="ydh-nav-divider"></div>
       <button type="button" class="ydh-nav-btn ydh-nav-settings" title="Altyazı Modu ve Ayarlar">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3"></circle>
@@ -2604,8 +2614,56 @@ function ensureNavControls() {
     container.appendChild(controls);
   }
 
+  if (!expandTab) {
+    expandTab = document.createElement('button');
+    expandTab.type = 'button';
+    expandTab.id = 'ydh-nav-expand-tab';
+    expandTab.title = 'Menüyü Aç';
+    expandTab.innerHTML = `
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="9 18 15 12 9 6"></polyline>
+      </svg>
+    `;
+
+    const setCollapsedState = (collapsed) => {
+      try { localStorage.setItem('ydh_nav_collapsed', collapsed ? '1' : '0'); } catch {}
+      controls.classList.toggle('ydh-dock-collapsed', collapsed);
+      expandTab.classList.toggle('ydh-tab-visible', collapsed);
+      if (collapsed) {
+        const menu = controls.querySelector('#ydh-nav-menu');
+        const settingsBtn = controls.querySelector('.ydh-nav-settings');
+        menu?.classList.remove('ydh-menu-open');
+        settingsBtn?.classList.remove('ydh-active');
+      }
+    };
+
+    const collapseBtn = controls.querySelector('.ydh-nav-collapse');
+    collapseBtn?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setCollapsedState(true);
+    });
+
+    expandTab.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setCollapsedState(false);
+    });
+    expandTab.addEventListener('mousedown', (e) => e.stopPropagation());
+    expandTab.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+    let initialCollapsed = false;
+    try { initialCollapsed = localStorage.getItem('ydh_nav_collapsed') === '1'; } catch {}
+    setCollapsedState(initialCollapsed);
+
+    container.appendChild(expandTab);
+  } else if (expandTab.parentElement !== container) {
+    container.appendChild(expandTab);
+  }
+
   const hasVideo = document.querySelector('video') || document.querySelector('.html5-video-player');
   controls.style.display = hasVideo ? 'flex' : 'none';
+  expandTab.style.display = hasVideo ? 'flex' : 'none';
 }
 
 // Global Keyboard Listener for W / A / D / S subtitle navigation & hover toggle (fallback / direct)
@@ -3492,6 +3550,57 @@ function injectStyles() {
       opacity: 1 !important;
       transform: translateY(-50%) scale(1.06);
       box-shadow: 0 12px 36px rgba(0, 0, 0, 0.7), 0 0 16px rgba(99, 102, 241, 0.3);
+    }
+    #ydh-nav-controls.ydh-dock-collapsed {
+      opacity: 0 !important;
+      pointer-events: none !important;
+      transform: translate(-150%, -50%) scale(0.92) !important;
+    }
+    #ydh-nav-expand-tab {
+      position: fixed;
+      left: 0;
+      top: 50%;
+      transform: translate(-100%, -50%);
+      width: 24px;
+      height: 52px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(15, 23, 42, 0.82);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-left: none;
+      border-radius: 0 14px 14px 0;
+      color: #f1f5f9;
+      cursor: pointer;
+      z-index: 2147483645;
+      opacity: 0;
+      pointer-events: none;
+      padding: 0;
+      margin: 0;
+      outline: none;
+      box-shadow: 4px 0 20px rgba(0, 0, 0, 0.45);
+      transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), background 0.15s ease, width 0.15s ease;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    #ydh-nav-expand-tab.ydh-tab-visible {
+      opacity: 0.48;
+      pointer-events: auto;
+      transform: translate(0, -50%);
+    }
+    #ydh-nav-expand-tab.ydh-tab-visible:hover {
+      opacity: 1 !important;
+      width: 30px;
+      background: rgba(99, 102, 241, 0.9);
+      color: #ffffff;
+      box-shadow: 4px 0 22px rgba(99, 102, 241, 0.5);
+    }
+    #ydh-nav-expand-tab svg {
+      width: 16px;
+      height: 16px;
+      pointer-events: none;
     }
     .ydh-nav-btn {
       display: flex;
