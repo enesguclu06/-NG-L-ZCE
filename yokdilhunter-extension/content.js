@@ -2487,10 +2487,10 @@ function ensureNavControls() {
         </svg>
       </button>
       <div class="ydh-nav-divider"></div>
-      <button type="button" class="ydh-nav-btn ydh-nav-prev" title="Önceki Altyazı (A)">
+      <button type="button" class="ydh-nav-btn ydh-nav-next" title="Sonraki Altyazı (D)">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-          <polygon points="11 19 2 12 11 5 11 19"></polygon>
-          <polygon points="22 19 13 12 22 5 22 19"></polygon>
+          <polygon points="13 19 22 12 13 5 13 19"></polygon>
+          <polygon points="2 19 11 12 2 5 2 19"></polygon>
         </svg>
       </button>
       <button type="button" class="ydh-nav-btn ydh-nav-repeat" title="Altyazıyı Tekrar Et (S)">
@@ -2499,10 +2499,10 @@ function ensureNavControls() {
           <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
         </svg>
       </button>
-      <button type="button" class="ydh-nav-btn ydh-nav-next" title="Sonraki Altyazı (D)">
+      <button type="button" class="ydh-nav-btn ydh-nav-prev" title="Önceki Altyazı (A)">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-          <polygon points="13 19 22 12 13 5 13 19"></polygon>
-          <polygon points="2 19 11 12 2 5 2 19"></polygon>
+          <polygon points="11 19 2 12 11 5 11 19"></polygon>
+          <polygon points="22 19 13 12 22 5 22 19"></polygon>
         </svg>
       </button>
 
