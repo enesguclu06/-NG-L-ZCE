@@ -49,10 +49,10 @@ export async function fetchWordData(word, contextSentence = null, options = {}) 
   let dictSynonyms = []
 
   if (dictResult.status === 'fulfilled') {
-    phonetic       = dictResult.value.phonetic         ?? null
-    dictDefinition = dictResult.value.definition      ?? null
-    dictExample   = dictResult.value.example_sentence ?? null
-    dictSynonyms  = dictResult.value.synonyms         ?? []
+    phonetic = dictResult.value.phonetic ?? null
+    dictDefinition = dictResult.value.definition ?? null
+    dictExample = dictResult.value.example_sentence ?? null
+    dictSynonyms = dictResult.value.synonyms ?? []
   }
 
   // Wiktionary Turkish phonetic
@@ -65,10 +65,10 @@ export async function fetchWordData(word, contextSentence = null, options = {}) 
   let wiktExample = null
   if (wiktResult.status === 'fulfilled' && wiktResult.value) {
     wiktDefinition = wiktResult.value.definition ?? null
-    wiktExample    = wiktResult.value.example_sentence ?? null
+    wiktExample = wiktResult.value.example_sentence ?? null
   }
 
-  let definition    = pickBestDefinition(dictDefinition, wiktDefinition)
+  let definition = pickBestDefinition(dictDefinition, wiktDefinition)
   let example_sentence = pageSentence ?? aiBundle?.ex ?? dictExample ?? wiktExample ?? null
 
   // Check if definition is a grammatical inflection pointer (e.g. "third-person singular simple present indicative of presume")
@@ -95,9 +95,9 @@ export async function fetchWordData(word, contextSentence = null, options = {}) 
       ])
 
       const lDictDef = lemmaDict.status === 'fulfilled' ? lemmaDict.value?.definition : null
-      const lDictEx  = lemmaDict.status === 'fulfilled' ? lemmaDict.value?.example_sentence : null
+      const lDictEx = lemmaDict.status === 'fulfilled' ? lemmaDict.value?.example_sentence : null
       const lWiktDef = lemmaWikt.status === 'fulfilled' ? lemmaWikt.value?.definition : null
-      const lWiktEx  = lemmaWikt.status === 'fulfilled' ? lemmaWikt.value?.example_sentence : null
+      const lWiktEx = lemmaWikt.status === 'fulfilled' ? lemmaWikt.value?.example_sentence : null
 
       if (isGrammaticalForm) {
         const betterDef = pickBestDefinition(lDictDef, lWiktDef)
@@ -251,18 +251,18 @@ async function fetchDictionaryData(word) {
   // Score each candidate — prefer verb/adj, medium length (30-200), penalise noun-list style
   const scored = candidates.map(c => {
     let score = 0
-    if (c.pos === 'verb')      score += 30
+    if (c.pos === 'verb') score += 30
     if (c.pos === 'adjective') score += 10
     if (c.text.length >= 30 && c.text.length <= 200) score += 20
-    if (c.text.length < 20)   score -= 30   // too short = probably a noun label
-    if (/;/.test(c.text))     score -= 15   // semicolon-list definitions are less useful
+    if (c.text.length < 20) score -= 30   // too short = probably a noun label
+    if (/;/.test(c.text)) score -= 15   // semicolon-list definitions are less useful
     if (/^[A-Z]/.test(c.text) && /[.!?]$/.test(c.text)) score += 10  // full sentence
     return { ...c, score }
   })
   scored.sort((a, b) => b.score - a.score)
 
   const best = scored[0] ?? null
-  const definition      = best?.text ?? null
+  const definition = best?.text ?? null
   // If the best-scoring definition has no example, fall back to the first candidate that does
   const exampleRaw = best?.example
     ?? scored.find(c => c.example)?.example
@@ -302,7 +302,7 @@ async function fetchWiktionaryDefinition(word) {
         }
       }
     }
-    
+
     if (firstDefinition) {
       return { definition: firstDefinition, example_sentence: fallbackExample }
     }
@@ -717,11 +717,11 @@ function cleanSynonymsList(rawList, targetWord) {
   const arr = Array.isArray(rawList)
     ? rawList
     : String(rawList || '')
-        .replace(/```[a-z]*\n?/gi, '')
-        .replace(/```/g, '')
-        .replace(/^.*:/, '')
-        .replace(/^(synonyms?|eş\s*anlamlılar?|here\s+are)[^\n,;]*/gi, '')
-        .split(/[,;\n\r]+/)
+      .replace(/```[a-z]*\n?/gi, '')
+      .replace(/```/g, '')
+      .replace(/^.*:/, '')
+      .replace(/^(synonyms?|eş\s*anlamlılar?|here\s+are)[^\n,;]*/gi, '')
+      .split(/[,;\n\r]+/)
 
   const targetLower = (targetWord || '').trim().toLowerCase()
   const seen = new Set()
@@ -844,7 +844,7 @@ async function fetchWiktionaryExample(word) {
         .replace(/\[\[(?:[^|\]]*\|)?([^\]]+)\]\]/g, '$1')
         .replace(/<[^>]+>/g, '')
         .trim()
-      
+
       const sentences = rawPassage.match(/[^.!?]+[.!?]+/g) || [rawPassage]
       for (const s of sentences) {
         const clean = s.trim()
@@ -1082,6 +1082,180 @@ export async function fetchExampleSentence(word) {
   }
 
   return await resolveBestSentence(trimmed, lemma, null)
+}
+
+function parseGeminiJson(raw) {
+  if (!raw || typeof raw !== 'string') return null
+  try {
+    const cleaned = raw.replace(/^```json\s*/i, '').replace(/```$/i, '').trim()
+    return JSON.parse(cleaned)
+  } catch {
+    const m = raw.match(/\{[\s\S]*\}/)
+    if (m) {
+      try { return JSON.parse(m[0]) } catch { return null }
+    }
+    return null
+  }
+}
+
+// ── Bulk AI Synonyms Updater (Up to ~15-20 words per request) ─────────────────
+export async function fetchGeminiBulkSynonyms(wordsList = [], apiKey = null) {
+  const key = (apiKey || getGeminiApiKey() || '').trim()
+  if (!key || key.length < 8 || !Array.isArray(wordsList) || wordsList.length === 0) return {}
+
+  const cleanWords = [...new Set(wordsList.map(w => String(w || '').trim()).filter(Boolean))].slice(0, 20)
+  if (cleanWords.length === 0) return {}
+
+  const prompt = `For each English word in the list below, provide an array of its 5 most commonly used, genuinely distinct English synonyms ordered strictly from most common to least common.
+Rules:
+- Return strictly a single JSON object mapping each exact input word (key) to an array of up to 5 lowercase English synonym strings.
+- Do NOT include the target word itself, simple inflections, antonyms, obscure archaic words, or explanations.
+- Words: ${JSON.stringify(cleanWords)}`
+
+  const raw = await callGeminiPrompt(prompt, key, {
+    temperature: 0.1,
+    maxOutputTokens: 2500,
+    responseMimeType: 'application/json'
+  })
+
+  const parsed = parseGeminiJson(raw)
+  if (!parsed || typeof parsed !== 'object') return {}
+
+  const result = {}
+  for (const orig of cleanWords) {
+    const lowerKey = orig.toLowerCase()
+    const rawVal = parsed[orig] ?? parsed[lowerKey] ?? parsed[Object.keys(parsed).find(k => k.toLowerCase() === lowerKey)]
+    if (rawVal) {
+      const cleaned = cleanSynonymsList(rawVal, orig)
+      if (cleaned.length > 0) {
+        result[lowerKey] = cleaned
+      }
+    }
+  }
+  return result
+}
+
+// ── Feature #3: AI Mini Story / Dialogue Generator from User's Vocabulary ─────
+export async function fetchGeminiStory({ words = [], style = 'story', level = 'daily' } = {}, apiKey = null) {
+  const key = (apiKey || getGeminiApiKey() || '').trim()
+  if (!key || key.length < 8) return null
+
+  const targets = (words || [])
+    .map(w => (typeof w === 'string' ? w.trim() : w?.english_word?.trim()))
+    .filter(Boolean)
+    .slice(0, 10)
+  if (targets.length === 0) return null
+
+  const isDialogue = style === 'dialogue'
+  const isAcademic = level === 'academic'
+
+  const prompt = `Write a short, engaging, natural English ${isDialogue ? 'conversation dialogue between two people (Alex & Maya, ~110-150 words total)' : 'short story or mini-article (~100-140 words total)'} at a ${isAcademic ? 'YÖKDİL / B2-C1 academic yet clear' : 'B1-B2 everyday modern conversational'} level.
+You MUST naturally weave in ALL of these target words (exact spelling preferred where grammatically natural): ${targets.join(', ')}.
+Reply strictly in JSON with exact keys:
+- "title": short catchy English title
+- "englishText": the complete English ${isDialogue ? 'dialogue (each speaker line separated by newline)' : 'story'}
+- "turkishText": natural, fluent Turkish translation of the entire ${isDialogue ? 'dialogue' : 'story'}
+- "usedWords": array of the exact target words as they appear in englishText`
+
+  const raw = await callGeminiPrompt(prompt, key, {
+    temperature: 0.4,
+    maxOutputTokens: 2200,
+    responseMimeType: 'application/json'
+  })
+
+  const parsed = parseGeminiJson(raw)
+  if (!parsed || !parsed.englishText) return null
+
+  return {
+    title: parsed.title || 'AI Hikâye Pratiği',
+    englishText: String(parsed.englishText).trim(),
+    turkishText: String(parsed.turkishText || '').trim(),
+    usedWords: Array.isArray(parsed.usedWords) ? parsed.usedWords : targets,
+    targets,
+  }
+}
+
+// ── Feature #4: Word Family + Collocations + Mnemonic (Cached in localStorage)
+export async function fetchGeminiWordInsights(word, turkishTranslation = '', apiKey = null) {
+  const cleanWord = String(word || '').trim().toLowerCase()
+  if (!cleanWord) return null
+
+  const cacheKey = `ydh_insights_v1_${cleanWord}`
+  try {
+    const cached = localStorage.getItem(cacheKey)
+    if (cached) {
+      const parsedCache = JSON.parse(cached)
+      if (parsedCache && (parsedCache.family?.length || parsedCache.collocations?.length || parsedCache.mnemonic)) {
+        return parsedCache
+      }
+    }
+  } catch {}
+
+  const key = (apiKey || getGeminiApiKey() || '').trim()
+  if (!key || key.length < 8) return null
+
+  const prompt = `Analyze the English word "${word}"${turkishTranslation ? ` (Turkish: ${turkishTranslation})` : ''} for a Turkish English learner (YÖKDİL/YDS + daily fluent English).
+Reply strictly in JSON with exact keys:
+- "family": array of 2 to 4 useful word-family derivatives with part of speech and short Turkish meaning, e.g. [{"word":"reluctance","pos":"isim","tr":"isteksizlik"}]. (Omit if none exist).
+- "collocations": array of 3 most common natural collocations/preposition patterns used in real English/exams, e.g. [{"phrase":"reluctant to admit","tr":"itiraf etmeye isteksiz"}].
+- "mnemonic": 1 short, memorable Turkish association/story trick (max 2 sentences) to never forget "${word}".`
+
+  const raw = await callGeminiPrompt(prompt, key, {
+    temperature: 0.2,
+    maxOutputTokens: 1500,
+    responseMimeType: 'application/json'
+  })
+
+  const parsed = parseGeminiJson(raw)
+  if (!parsed) return null
+
+  const normalized = {
+    family: Array.isArray(parsed.family) ? parsed.family.slice(0, 5) : [],
+    collocations: Array.isArray(parsed.collocations) ? parsed.collocations.slice(0, 4) : [],
+    mnemonic: typeof parsed.mnemonic === 'string' ? parsed.mnemonic.trim() : '',
+  }
+
+  try {
+    localStorage.setItem(cacheKey, JSON.stringify(normalized))
+  } catch {}
+
+  return normalized
+}
+
+// ── Feature #7: AI Sentence Production & Grammar/Naturalness Coach ──────────
+export async function fetchGeminiSentenceFeedback(targetWord, userSentence, apiKey = null) {
+  const key = (apiKey || getGeminiApiKey() || '').trim()
+  if (!key || key.length < 8 || !userSentence?.trim()) return null
+
+  const prompt = `An English learner tried to write a sentence using the target word "${targetWord}":
+Sentence: "${userSentence.trim()}"
+
+Evaluate it as a friendly, accurate English teacher speaking Turkish.
+Reply strictly in JSON with exact keys:
+- "score": integer 1 to 10 (grammar + naturalness + correct use of "${targetWord}")
+- "isCorrect": boolean (true if grammatically sound & target word is used properly)
+- "targetWordUsed": boolean (true if "${targetWord}" or its valid inflection appears properly)
+- "feedbackTr": clear, helpful Turkish explanation (2-3 sentences: what is good and exact grammar/preposition/meaning mistakes if any)
+- "correctedEn": clean corrected version of the learner's English sentence (keep original idea if possible)
+- "nativeAlternativeEn": 1 even more natural native-sounding way to say the same thing`
+
+  const raw = await callGeminiPrompt(prompt, key, {
+    temperature: 0.15,
+    maxOutputTokens: 1400,
+    responseMimeType: 'application/json'
+  })
+
+  const parsed = parseGeminiJson(raw)
+  if (!parsed) return null
+
+  return {
+    score: Math.min(10, Math.max(1, parseInt(parsed.score, 10) || 5)),
+    isCorrect: Boolean(parsed.isCorrect),
+    targetWordUsed: Boolean(parsed.targetWordUsed),
+    feedbackTr: String(parsed.feedbackTr || '').trim(),
+    correctedEn: String(parsed.correctedEn || '').trim(),
+    nativeAlternativeEn: String(parsed.nativeAlternativeEn || '').trim(),
+  }
 }
 
 

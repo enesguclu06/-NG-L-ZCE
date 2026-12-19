@@ -5,6 +5,7 @@ import { WordCard } from '../components/words/WordCard'
 import { Toast, useToast } from '../components/Toast'
 import { ImportExportModal } from '../components/words/ImportExportModal'
 import { DeckManagerModal } from '../components/words/DeckManagerModal'
+import { BulkSynonymsModal } from '../components/words/BulkSynonymsModal'
 
 const DIFFICULTY_FILTERS = [
   { key: 'all', label: 'Tümü' },
@@ -23,6 +24,7 @@ export default function LibraryPage() {
   const [catFilter, setCatFilter] = useState('all') // Actually deck_id filter
   const [showImportExport, setShowImportExport] = useState(false)
   const [showDeckManager, setShowDeckManager] = useState(false)
+  const [showBulkSynonyms, setShowBulkSynonyms] = useState(false)
   const [sortBy, setSortBy] = useState(() => {
     try {
       return localStorage.getItem('ydh_library_sort') || 'newest'
@@ -176,7 +178,18 @@ export default function LibraryPage() {
           <h2 className="text-2xl font-black text-white">Kütüphane</h2>
           <p className="text-slate-400 text-xs sm:text-sm mt-0.5">{words.length} kelime kayıtlı</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Bulk AI Synonyms Updater Button */}
+          <button
+            onClick={() => setShowBulkSynonyms(true)}
+            disabled={words.length === 0}
+            className="px-3 py-2 rounded-xl bg-cyan-500/15 border border-cyan-500/35 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25 transition-colors flex items-center gap-1.5 disabled:opacity-40"
+            title="Eski eş anlamlıları yeni AI sistemiyle topluca yenile"
+          >
+            <span>✨</span>
+            <span>Eş Anlam Yenile</span>
+          </button>
+
           {/* Deck Manager Button */}
           <button
             onClick={() => setShowDeckManager(true)}
@@ -367,6 +380,15 @@ export default function LibraryPage() {
         words={words}
         onCreateDeck={createDeck}
         onDeleteDeck={deleteDeck}
+      />
+
+      {/* ── Bulk AI Synonyms Modal ── */}
+      <BulkSynonymsModal
+        isOpen={showBulkSynonyms}
+        onClose={() => setShowBulkSynonyms(false)}
+        words={words}
+        filteredWords={filtered}
+        onRefresh={fetchWords}
       />
     </div>
   )

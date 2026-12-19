@@ -133,6 +133,21 @@ export function useReview(allWords, mode = 'default', category = 'all', updateAf
     }
   }, [currentWord, currentIndex, queue.length])
 
+  // ── Direct Left / Right Card Navigation ───────────────────────
+  const goPrev = useCallback(() => {
+    if (currentIndex > 0) {
+      setCurrentIndex(currentIndex - 1)
+      setIsFlipped(false)
+    }
+  }, [currentIndex])
+
+  const goNext = useCallback(() => {
+    if (currentIndex < queue.length - 1) {
+      setCurrentIndex(currentIndex + 1)
+      setIsFlipped(false)
+    }
+  }, [currentIndex, queue.length])
+
   // ── Remove current word from queue (e.g. after deletion) ─────
   const removeCurrentWord = useCallback(() => {
     setQueue(prev => {
@@ -167,6 +182,10 @@ export function useReview(allWords, mode = 'default', category = 'all', updateAf
     flip,
     rateDifficulty,
     skip,
+    goPrev,
+    goNext,
+    canGoPrev: currentIndex > 0,
+    canGoNext: currentIndex < queue.length - 1,
     removeCurrentWord,
     restartSession,
     total: queue.length,

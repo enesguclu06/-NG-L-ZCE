@@ -543,7 +543,16 @@ export default function DashboardPage() {
       )}
 
       {/* ── Quick Navigation Hub ── */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+        <Link
+          to="/review?tab=story"
+          className="col-span-2 sm:col-span-1 p-4 rounded-2xl glass border border-cyan-500/35 hover:border-cyan-400/70 bg-gradient-to-br from-cyan-500/20 to-base-800 transition-all hover:scale-[1.02] text-left group"
+        >
+          <div className="text-2xl mb-2 group-hover:scale-110 transition-transform">📖</div>
+          <p className="font-bold text-white text-sm">AI Hikâye</p>
+          <p className="text-[11px] text-cyan-200/80 mt-0.5">Kelimelerinle oku & dinle</p>
+        </Link>
+
         <Link
           to="/quiz"
           className="p-4 rounded-2xl glass border border-violet-500/30 hover:border-violet-500/60 bg-gradient-to-br from-violet-600/20 to-base-800 transition-all hover:scale-[1.02] text-left group"

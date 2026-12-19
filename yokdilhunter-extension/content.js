@@ -2626,7 +2626,6 @@ function ensureNavControls() {
     `;
 
     const setCollapsedState = (collapsed) => {
-      try { localStorage.setItem('ydh_nav_collapsed', collapsed ? '1' : '0'); } catch {}
       controls.classList.toggle('ydh-dock-collapsed', collapsed);
       expandTab.classList.toggle('ydh-tab-visible', collapsed);
       if (collapsed) {
@@ -2652,9 +2651,8 @@ function ensureNavControls() {
     expandTab.addEventListener('mousedown', (e) => e.stopPropagation());
     expandTab.addEventListener('pointerdown', (e) => e.stopPropagation());
 
-    let initialCollapsed = false;
-    try { initialCollapsed = localStorage.getItem('ydh_nav_collapsed') === '1'; } catch {}
-    setCollapsedState(initialCollapsed);
+    // Always start collapsed by default; expands only when the user clicks the edge button
+    setCollapsedState(true);
 
     container.appendChild(expandTab);
   } else if (expandTab.parentElement !== container) {

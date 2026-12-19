@@ -1,6 +1,11 @@
 import { useState, useEffect } from 'react'
 import { playAudio } from '../../lib/audio'
-import { fetchExampleSentence, fetchGeminiSynonyms } from '../../lib/api'
+import {
+  fetchExampleSentence,
+  fetchGeminiSynonyms,
+  fetchGeminiWordInsights,
+  fetchGeminiSentenceFeedback,
+} from '../../lib/api'
 import { PronunciationModal } from '../words/PronunciationModal'
 
 /**
@@ -26,6 +31,17 @@ export function FlashCard({
   const [backExample, setBackExample] = useState(word?.example_sentence ?? '')
   const [backSynonyms, setBackSynonyms] = useState(Array.isArray(word?.synonyms) ? word.synonyms : [])
 
+  // Feature #4: Word Family, Collocations & Mnemonic
+  const [showInsights, setShowInsights] = useState(false)
+  const [loadingInsights, setLoadingInsights] = useState(false)
+  const [insights, setInsights] = useState(null)
+
+  // Feature #7: Sentence Production & AI Coach
+  const [showCoach, setShowCoach] = useState(false)
+  const [userSentence, setUserSentence] = useState('')
+  const [checkingSentence, setCheckingSentence] = useState(false)
+  const [coachFeedback, setCoachFeedback] = useState(null)
+
   // Otomatik ses çalma: Kart değiştiğinde (yeni kelimeye geçildiğinde) çalışır
   useEffect(() => {
     if (autoSpeak && word?.english_word) {
@@ -43,7 +59,41 @@ export function FlashCard({
 
   useEffect(() => {
     setBackSynonyms(Array.isArray(word?.synonyms) ? word.synonyms : [])
+    setShowInsights(false)
+    setInsights(null)
+    setShowCoach(false)
+    setUserSentence('')
+    setCoachFeedback(null)
   }, [word?.id, word?.synonyms])
+
+  async function handleToggleInsights(e) {
+    e?.stopPropagation()
+    const next = !showInsights
+    setShowInsights(next)
+    if (next && !insights && !loadingInsights && word?.english_word) {
+      setLoadingInsights(true)
+      try {
+        const data = await fetchGeminiWordInsights(word.english_word, word.turkish_translation)
+        setInsights(data)
+      } finally {
+        setLoadingInsights(false)
+      }
+    }
+  }
+
+  async function handleCheckSentence(e) {
+    e?.preventDefault()
+    e?.stopPropagation()
+    if (!userSentence.trim() || checkingSentence || !word?.english_word) return
+    setCheckingSentence(true)
+    setCoachFeedback(null)
+    try {
+      const res = await fetchGeminiSentenceFeedback(word.english_word, userSentence)
+      setCoachFeedback(res)
+    } finally {
+      setCheckingSentence(false)
+    }
+  }
 
   const synonymsArr = backSynonyms
 
@@ -350,6 +400,154 @@ export function FlashCard({
             <div className="mb-3">
               <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">Tanım</p>
               <p className="text-slate-300 text-sm leading-relaxed">{word.definition}</p>
+            </div>
+          )}
+
+          {/* ── Feature #4 & #7: AI Deep Insights + Sentence Coach Toggles ── */}
+          <div className="flex flex-wrap gap-2 mb-3" onClick={e => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={handleToggleInsights}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 ${
+                showInsights
+                  ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                  : 'bg-white/5 border-white/10 text-amber-300 hover:bg-amber-500/10'
+              }`}
+            >
+              <span>🧬</span>
+              <span>Türev · Kalıp · İpucu</span>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                setShowCoach(c => !c)
+              }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 ${
+                showCoach
+                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                  : 'bg-white/5 border-white/10 text-emerald-300 hover:bg-emerald-500/10'
+              }`}
+            >
+              <span>✍️</span>
+              <span>Cümle Kur & AI Kontrol</span>
+            </button>
+          </div>
+
+          {/* Feature #4 Panel */}
+          {showInsights && (
+            <div
+              onClick={e => e.stopPropagation()}
+              className="mb-3 p-3.5 rounded-2xl bg-base-900/80 border border-amber-500/25 space-y-2.5 text-xs animate-fade-in"
+            >
+              {loadingInsights ? (
+                <p className="text-amber-300 animate-pulse">✨ Kelime ailesi, kalıplar ve hafıza ipucu hazırlanıyor...</p>
+              ) : insights ? (
+                <>
+                  {insights.family?.length > 0 && (
+                    <div>
+                      <p className="text-[10px] font-bold text-amber-400 uppercase tracking-wider mb-1">Kelime Ailesi (Türevler)</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {insights.family.map((f, idx) => (
+                          <span key={idx} className="px-2 py-0.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-200">
+                            <b>{f.word}</b> <span className="opacity-70">({f.pos})</span>{f.tr ? ` — ${f.tr}` : ''}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {insights.collocations?.length > 0 && (
+                    <div>
+                      <p className="text-[10px] font-bold text-cyan-400 uppercase tracking-wider mb-1">Sık Kullanılan Kalıplar (Collocations)</p>
+                      <div className="space-y-1">
+                        {insights.collocations.map((c, idx) => (
+                          <div key={idx} className="text-slate-200">
+                            <span className="font-bold text-cyan-300">• {c.phrase}</span>
+                            {c.tr && <span className="text-slate-400"> → {c.tr}</span>}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {insights.mnemonic && (
+                    <div className="p-2.5 rounded-xl bg-primary-500/10 border border-primary-500/20">
+                      <p className="text-[10px] font-bold text-primary-300 uppercase tracking-wider mb-0.5">💡 Hafıza İpucu (Mnemonic)</p>
+                      <p className="text-slate-200 leading-relaxed">{insights.mnemonic}</p>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <p className="text-slate-400">Detay alınamadı, tekrar dene.</p>
+              )}
+            </div>
+          )}
+
+          {/* Feature #7 Panel */}
+          {showCoach && (
+            <div
+              onClick={e => e.stopPropagation()}
+              className="mb-3 p-3.5 rounded-2xl bg-base-900/80 border border-emerald-500/25 space-y-2.5 text-xs animate-fade-in"
+            >
+              <p className="text-[11px] font-bold text-emerald-300">
+                ✍️ "{word.english_word}" kelimesiyle kendi İngilizce cümleni yaz:
+              </p>
+              <form onSubmit={handleCheckSentence} className="flex gap-2">
+                <input
+                  type="text"
+                  value={userSentence}
+                  onChange={e => setUserSentence(e.target.value)}
+                  onKeyDown={e => e.stopPropagation()}
+                  placeholder={`Örn: ... ${word.english_word} ...`}
+                  className="input-base text-xs py-2 px-3 flex-1"
+                />
+                <button
+                  type="submit"
+                  disabled={checkingSentence || !userSentence.trim()}
+                  className="px-3 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 font-bold shrink-0 disabled:opacity-40"
+                >
+                  {checkingSentence ? '⏳...' : 'Kontrol Et'}
+                </button>
+              </form>
+
+              {coachFeedback && (
+                <div className="space-y-1.5 pt-1 border-t border-white/5">
+                  <div className="flex items-center justify-between">
+                    <span className={`font-black ${coachFeedback.isCorrect ? 'text-emerald-300' : 'text-amber-300'}`}>
+                      {coachFeedback.isCorrect ? '✅ Doğru ve Doğal!' : '💡 Düzeltme Önerisi'}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-white/10 text-white font-bold text-[10px]">
+                      Puan: {coachFeedback.score}/10
+                    </span>
+                  </div>
+                  <p className="text-slate-200 leading-relaxed">{coachFeedback.feedbackTr}</p>
+                  {coachFeedback.correctedEn && (
+                    <div className="flex items-center justify-between gap-2 text-emerald-300 font-semibold">
+                      <span>✓ "{coachFeedback.correctedEn}"</span>
+                      <button
+                        type="button"
+                        onClick={() => playAudio(coachFeedback.correctedEn)}
+                        className="text-xs px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/10"
+                        title="Dinle"
+                      >
+                        🔊
+                      </button>
+                    </div>
+                  )}
+                  {coachFeedback.nativeAlternativeEn && (
+                    <div className="flex items-center justify-between gap-2 text-cyan-300 italic">
+                      <span>✨ Native: "{coachFeedback.nativeAlternativeEn}"</span>
+                      <button
+                        type="button"
+                        onClick={() => playAudio(coachFeedback.nativeAlternativeEn)}
+                        className="text-xs px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/10 not-italic"
+                        title="Dinle"
+                      >
+                        🔊
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

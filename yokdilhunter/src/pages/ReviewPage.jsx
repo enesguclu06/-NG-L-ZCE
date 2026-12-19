@@ -1,4 +1,5 @@
 import { useEffect, useState, useMemo, useRef } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { isDueToday } from '../lib/spaced'
 import { useWords } from '../hooks/useWords'
 import { useDecks } from '../hooks/useDecks'
@@ -8,6 +9,7 @@ import { FlashCard } from '../components/review/FlashCard'
 import { HistoryReviewPicker } from '../components/review/HistoryReviewPicker'
 import { MyReviewsTab } from '../components/review/MyReviewsTab'
 import { CompletedSessionsView } from '../components/review/CompletedSessionsView'
+import { AiStoryTab } from '../components/review/AiStoryTab'
 import { saveCompletedSession } from '../lib/reviewSessions'
 import { Toast, useToast } from '../components/Toast'
 import { useStreak } from '../hooks/useStreak'
@@ -26,9 +28,13 @@ const MODE_OPTIONS = [
 
 export default function ReviewPage() {
   const { user } = useAuthStore()
+  const [searchParams] = useSearchParams()
   const { words, loading, fetchWords, updateWord, deleteWord, updateAfterReview } = useWords()
   const { decks, fetchDecks, createDeck } = useDecks()
-  const [activeTab, setActiveTab] = useState('modes') // 'modes' | 'history'
+  const [activeTab, setActiveTab] = useState(() => {
+    const t = searchParams.get('tab')
+    return ['modes', 'history', 'sessions', 'my_reviews', 'story'].includes(t) ? t : 'modes'
+  }) // 'modes' | 'history' | 'sessions' | 'my_reviews' | 'story'
   const [selectedMode, setSelectedMode] = useState('default')
   const [selectedCategory, setSelectedCategory] = useState('all') // Actually holds deck_id
   const [newDeckName, setNewDeckName] = useState('')
@@ -57,7 +63,7 @@ export default function ReviewPage() {
     queue, currentIndex, currentWord,
     isFlipped, isComplete, isStarted,
     sessionResults, sessionWordsHistory, startSession, exitSession,
-    flip, rateDifficulty, skip, removeCurrentWord,
+    flip, rateDifficulty, skip, goPrev, goNext, canGoPrev, canGoNext, removeCurrentWord,
     restartSession, total, progress,
   } = useReview(words, selectedMode, selectedCategory, updateAfterReview)
 
@@ -99,11 +105,25 @@ export default function ReviewPage() {
 
       if (!isStarted || isComplete) return
 
+      const tag = e.target?.tagName?.toUpperCase()
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || e.target?.isContentEditable) return
+
       if (isFlipped) {
         if (e.key === '1') { e.preventDefault(); handleRate('hard'); return }
         if (e.key === '2') { e.preventDefault(); handleRate('medium'); return }
         if (e.key === '3') { e.preventDefault(); handleRate('easy'); return }
         if (e.key === '4') { e.preventDefault(); handleRate('mastered'); return }
+      }
+
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault()
+        goPrev()
+        return
+      }
+      if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        goNext()
+        return
       }
 
       if (e.code === 'Space' && e.target === document.body) {
@@ -117,7 +137,7 @@ export default function ReviewPage() {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [isStarted, isComplete, isFlipped, showDeleteModal, flip, skip])
+  }, [isStarted, isComplete, isFlipped, showDeleteModal, flip, skip, goPrev, goNext])
 
   async function handleRate(difficulty) {
     try {
@@ -291,53 +311,63 @@ export default function ReviewPage() {
             </div>
 
             {/* ── Main Tab Switcher ── */}
-            <div className="flex gap-1 sm:gap-1.5 p-1 sm:p-1.5 bg-base-800 rounded-2xl border border-white/[0.06]">
+            <div className="flex gap-1 sm:gap-1.5 p-1 sm:p-1.5 bg-base-800 rounded-2xl border border-white/[0.06] overflow-x-auto no-scrollbar">
               <button
                 type="button"
                 onClick={() => setActiveTab('modes')}
-                className={`flex-1 py-2 sm:py-2.5 px-1 sm:px-2 rounded-xl text-xs sm:text-sm font-bold transition-all duration-200 flex items-center justify-center gap-1 sm:gap-1.5 ${
+                className={`flex-1 min-w-fit py-2 sm:py-2.5 px-2 rounded-xl text-xs sm:text-sm font-bold transition-all duration-200 flex items-center justify-center gap-1 sm:gap-1.5 ${
                   activeTab === 'modes'
                     ? 'bg-primary-500 text-white shadow-glow-primary'
                     : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
                 }`}
               >
                 <span>🎯</span>
-                <span className="truncate">Akıllı Modlar</span>
+                <span className="truncate">Modlar</span>
+              </button>
+              <button
+                type="button"
+                id="tab-ai-story"
+                onClick={() => setActiveTab('story')}
+                className={`flex-1 min-w-fit py-2 sm:py-2.5 px-2 rounded-xl text-xs sm:text-sm font-bold transition-all duration-200 flex items-center justify-center gap-1 sm:gap-1.5 ${
+                  activeTab === 'story'
+                    ? 'bg-cyan-500 text-slate-950 shadow-lg shadow-cyan-500/25'
+                    : 'text-cyan-300/80 hover:text-cyan-200 hover:bg-cyan-500/10'
+                }`}
+              >
+                <span>📖</span>
+                <span className="truncate">Hikâye</span>
               </button>
               <button
                 type="button"
                 id="tab-history-review"
                 onClick={() => setActiveTab('history')}
-                className={`flex-1 py-2 sm:py-2.5 px-1 sm:px-2 rounded-xl text-xs sm:text-sm font-bold transition-all duration-200 flex items-center justify-center gap-1 sm:gap-1.5 ${
+                className={`flex-1 min-w-fit py-2 sm:py-2.5 px-2 rounded-xl text-xs sm:text-sm font-bold transition-all duration-200 flex items-center justify-center gap-1 sm:gap-1.5 ${
                   activeTab === 'history'
                     ? 'bg-primary-500 text-white shadow-glow-primary'
                     : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
                 }`}
               >
                 <span>🗓️</span>
-                <span className="truncate">Gün Tekrarı</span>
+                <span className="truncate">Gün</span>
               </button>
               <button
                 type="button"
                 id="tab-sessions"
                 onClick={() => setActiveTab('sessions')}
-                className={`flex-1 py-2 sm:py-2.5 px-1 sm:px-2 rounded-xl text-xs sm:text-sm font-bold transition-all duration-200 flex items-center justify-center gap-1 sm:gap-1.5 ${
+                className={`flex-1 min-w-fit py-2 sm:py-2.5 px-2 rounded-xl text-xs sm:text-sm font-bold transition-all duration-200 flex items-center justify-center gap-1 sm:gap-1.5 ${
                   activeTab === 'sessions'
                     ? 'bg-primary-500 text-white shadow-glow-primary'
                     : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
                 }`}
               >
                 <span>🗂️</span>
-                <span className="truncate">Oturumlarım</span>
-                <span className="hidden sm:inline-block px-1.5 py-0.2 rounded-full text-[9px] bg-purple-500/20 text-purple-300 border border-purple-500/30 shrink-0 font-extrabold">
-                  Yeni
-                </span>
+                <span className="truncate">Oturumlar</span>
               </button>
               <button
                 type="button"
                 id="tab-my-reviews"
                 onClick={() => setActiveTab('my_reviews')}
-                className={`flex-1 py-2 sm:py-2.5 px-1 sm:px-2 rounded-xl text-xs sm:text-sm font-bold transition-all duration-200 flex items-center justify-center gap-1 sm:gap-1.5 ${
+                className={`flex-1 min-w-fit py-2 sm:py-2.5 px-2 rounded-xl text-xs sm:text-sm font-bold transition-all duration-200 flex items-center justify-center gap-1 sm:gap-1.5 ${
                   activeTab === 'my_reviews'
                     ? 'bg-primary-500 text-white shadow-glow-primary'
                     : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
@@ -348,8 +378,8 @@ export default function ReviewPage() {
               </button>
             </div>
             
-            {/* Category Select & Create (Gizlenir: Oturumlarım ve Kelimelerim sekmesinde tüm kelimeler listelenir) */}
-            {activeTab !== 'my_reviews' && activeTab !== 'sessions' && (
+            {/* Category Select & Create */}
+            {activeTab !== 'my_reviews' && activeTab !== 'sessions' && activeTab !== 'story' && (
               <div className="bg-base-800 rounded-2xl p-5 border border-white/[0.06] space-y-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
@@ -389,8 +419,10 @@ export default function ReviewPage() {
               </div>
             )}
 
-            {/* TAB CONTENT: Sessions vs Words vs History vs Standard Modes */}
-            {activeTab === 'sessions' ? (
+            {/* TAB CONTENT: Story vs Sessions vs Words vs History vs Standard Modes */}
+            {activeTab === 'story' ? (
+              <AiStoryTab words={words} decks={decks} />
+            ) : activeTab === 'sessions' ? (
               <CompletedSessionsView
                 userId={user?.id}
                 liveWords={words}
@@ -602,10 +634,34 @@ export default function ReviewPage() {
         </button>
       </div>
 
-      {/* ── Progress bar ── */}
+      {/* ── Progress bar & Direct Prev/Next Card Controls ── */}
       <div className="mb-2 sm:mb-3 animate-fade-up">
-        <div className="flex items-center justify-between text-xs text-slate-500 mb-1.5">
-          <span className="font-semibold text-slate-300">{currentIndex + 1} / {total}</span>
+        <div className="flex items-center justify-between text-xs text-slate-500 mb-1.5 gap-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              id="btn-card-prev"
+              onClick={goPrev}
+              disabled={!canGoPrev}
+              className="px-2.5 py-1 rounded-lg bg-base-800 border border-white/10 text-slate-200 hover:bg-base-700 hover:border-white/20 font-bold text-xs flex items-center gap-1 transition-all disabled:opacity-30 disabled:cursor-not-allowed active:scale-95"
+              title="Önceki Kelime (← Sol Ok)"
+            >
+              <span>◀</span>
+              <span className="hidden xs:inline">Önceki</span>
+            </button>
+            <span className="font-bold text-slate-200 px-1.5">{currentIndex + 1} / {total}</span>
+            <button
+              type="button"
+              id="btn-card-next"
+              onClick={goNext}
+              disabled={!canGoNext}
+              className="px-2.5 py-1 rounded-lg bg-base-800 border border-white/10 text-slate-200 hover:bg-base-700 hover:border-white/20 font-bold text-xs flex items-center gap-1 transition-all disabled:opacity-30 disabled:cursor-not-allowed active:scale-95"
+              title="Sonraki Kelime (→ Sağ Ok)"
+            >
+              <span className="hidden xs:inline">Sonraki</span>
+              <span>▶</span>
+            </button>
+          </div>
           <span>{Math.round(progress * 100)}% tamamlandı</span>
         </div>
         <div className="progress-bar">

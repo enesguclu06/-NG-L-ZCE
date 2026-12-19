@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { playAudio } from '../../lib/audio'
-import { fetchExampleSentence, fetchGeminiSynonyms } from '../../lib/api'
+import { fetchExampleSentence, fetchGeminiSynonyms, fetchGeminiWordInsights } from '../../lib/api'
 import { recordReviewLog } from '../../lib/reviewHistory'
 import { PronunciationModal } from './PronunciationModal'
 
@@ -31,6 +31,23 @@ export function WordCard({ word, onDelete, onUpdate, decks = [] }) {
   const [saving, setSaving] = useState(false)
   const [fetchingExample, setFetchingExample] = useState(false)
   const [fetchingSynonyms, setFetchingSynonyms] = useState(false)
+  const [showInsights, setShowInsights] = useState(false)
+  const [loadingInsights, setLoadingInsights] = useState(false)
+  const [insights, setInsights] = useState(null)
+
+  async function handleToggleInsights() {
+    const next = !showInsights
+    setShowInsights(next)
+    if (next && !insights && !loadingInsights) {
+      setLoadingInsights(true)
+      try {
+        const data = await fetchGeminiWordInsights(word.english_word, word.turkish_translation)
+        setInsights(data)
+      } finally {
+        setLoadingInsights(false)
+      }
+    }
+  }
 
   async function handleAutoFetchSynonyms() {
     if (fetchingSynonyms) return
@@ -331,6 +348,59 @@ export function WordCard({ word, onDelete, onUpdate, decks = [] }) {
               </button>
             </div>
           )}
+
+          {/* Feature #4: Expandable Word Family / Collocations / Mnemonic */}
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={handleToggleInsights}
+              className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-lg border transition-all ${
+                showInsights
+                  ? 'bg-amber-500/20 border-amber-400/50 text-amber-200 font-bold'
+                  : 'bg-white/[0.04] border-white/10 text-amber-300/90 hover:bg-amber-500/10'
+              }`}
+            >
+              <span>🧬</span>
+              <span>{showInsights ? 'Türev & İpucunu Gizle' : 'Türev · Kalıp · İpucu'}</span>
+            </button>
+
+            {showInsights && (
+              <div className="mt-2 p-3 rounded-xl bg-base-900/75 border border-amber-500/20 space-y-2 text-xs animate-fade-in">
+                {loadingInsights ? (
+                  <p className="text-amber-300 animate-pulse">✨ AI analiz ediyor...</p>
+                ) : insights ? (
+                  <>
+                    {insights.family?.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {insights.family.map((f, idx) => (
+                          <span key={idx} className="px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/25 text-amber-200">
+                            <b>{f.word}</b> <span className="opacity-70">({f.pos})</span>{f.tr ? ` — ${f.tr}` : ''}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {insights.collocations?.length > 0 && (
+                      <div className="space-y-0.5">
+                        {insights.collocations.map((c, idx) => (
+                          <div key={idx} className="text-slate-200">
+                            <span className="font-semibold text-cyan-300">• {c.phrase}</span>
+                            {c.tr && <span className="text-slate-400"> → {c.tr}</span>}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {insights.mnemonic && (
+                      <p className="text-primary-200 bg-primary-500/10 border border-primary-500/20 rounded-lg p-2">
+                        💡 {insights.mnemonic}
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <p className="text-slate-400">Bilgi alınamadı.</p>
+                )}
+              </div>
+            )}
+          </div>
 
           {/* Footer stats */}
           <div className="flex items-center gap-3 pt-2 text-slate-600 text-xs border-t border-white/[0.04]">

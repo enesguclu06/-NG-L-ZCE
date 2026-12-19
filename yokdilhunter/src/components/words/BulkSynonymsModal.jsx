@@ -1,0 +1,267 @@
+import { useState, useRef } from 'react'
+import { supabase } from '../../lib/supabase'
+import { fetchGeminiBulkSynonyms } from '../../lib/api'
+
+export function BulkSynonymsModal({ isOpen, onClose, words = [], filteredWords = [], onRefresh }) {
+  const [scope, setScope] = useState('all') // 'all' | 'empty' | 'filtered'
+  const [running, setRunning] = useState(false)
+  const [progress, setProgress] = useState({ done: 0, total: 0, updated: 0, currentBatch: [] })
+  const [doneSummary, setDoneSummary] = useState(null)
+  const [errorMsg, setErrorMsg] = useState(null)
+  const cancelRef = useRef(false)
+
+  if (!isOpen) return null
+
+  const emptyWords = words.filter(w => !Array.isArray(w.synonyms) || w.synonyms.length === 0)
+  const targetList =
+    scope === 'empty'
+      ? emptyWords
+      : scope === 'filtered'
+        ? filteredWords
+        : words
+
+  async function handleStart() {
+    if (running || targetList.length === 0) return
+    cancelRef.current = false
+    setRunning(true)
+    setDoneSummary(null)
+    setErrorMsg(null)
+
+    const total = targetList.length
+    let done = 0
+    let updated = 0
+    const BATCH_SIZE = 15
+
+    setProgress({ done: 0, total, updated: 0, currentBatch: [] })
+
+    try {
+      for (let i = 0; i < total; i += BATCH_SIZE) {
+        if (cancelRef.current) break
+
+        const batch = targetList.slice(i, i + BATCH_SIZE)
+        const wordNames = batch.map(w => w.english_word)
+        setProgress({ done, total, updated, currentBatch: wordNames })
+
+        const synMap = await fetchGeminiBulkSynonyms(wordNames)
+
+        // Persist updated synonyms cleanly to Supabase
+        const updatePromises = []
+        for (const w of batch) {
+          const newSyns = synMap[(w.english_word || '').trim().toLowerCase()]
+          if (Array.isArray(newSyns) && newSyns.length > 0) {
+            updatePromises.push(
+              supabase
+                .from('words')
+                .update({ synonyms: newSyns })
+                .eq('id', w.id)
+                .then(({ error }) => {
+                  if (!error) updated++
+                })
+            )
+          }
+        }
+        await Promise.allSettled(updatePromises)
+        done += batch.length
+        setProgress({ done, total, updated, currentBatch: [] })
+      }
+
+      if (onRefresh) await onRefresh()
+      setDoneSummary({
+        totalProcessed: done,
+        updated,
+        cancelled: cancelRef.current,
+      })
+    } catch (err) {
+      setErrorMsg(err.message || 'Güncelleme sırasında bir hata oluştu.')
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  function handleStop() {
+    cancelRef.current = true
+  }
+
+  const percent = progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in"
+      onClick={() => !running && onClose()}
+    >
+      <div
+        className="w-full max-w-md bg-base-800 border border-cyan-500/30 rounded-3xl p-6 shadow-2xl relative overflow-hidden"
+        onClick={e => e.stopPropagation()}
+      >
+        <div className="absolute -top-16 -right-16 w-44 h-44 bg-cyan-500/15 rounded-full blur-3xl pointer-events-none" />
+
+        <div className="flex items-start justify-between gap-3 mb-4 relative">
+          <div>
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 text-[11px] font-bold mb-1.5">
+              <span>✨</span> Yapay Zeka Toplu Yenileme
+            </div>
+            <h3 className="text-lg font-black text-white">Eş Anlamlıları Yeni Sisteme Güncelle</h3>
+            <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+              Eski sözlükten gelen alakasız eş anlamlıları temizleyip her kelime için en çok kullanılan 5 farklı eş anlamlıyı sırayla kaydeder.
+            </p>
+          </div>
+          {!running && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-white/5 transition-colors"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+
+        {/* Scope Selector */}
+        {!running && !doneSummary && (
+          <div className="space-y-2 mb-5">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Hangi kelimeler güncellensin?</p>
+            <button
+              type="button"
+              onClick={() => setScope('all')}
+              className={`w-full text-left p-3 rounded-xl border transition-all flex items-center justify-between ${
+                scope === 'all'
+                  ? 'bg-cyan-500/15 border-cyan-400/50 text-white'
+                  : 'bg-base-900/60 border-white/5 text-slate-300 hover:border-white/15'
+              }`}
+            >
+              <div>
+                <p className="text-xs font-bold">Tüm Kütüphane (Önerilen)</p>
+                <p className="text-[11px] text-slate-400">Eski tüm saçma eş anlamlıları AI ile baştan düzeltir</p>
+              </div>
+              <span className="text-xs font-black text-cyan-300 bg-cyan-500/15 px-2 py-0.5 rounded-lg">
+                {words.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setScope('empty')}
+              className={`w-full text-left p-3 rounded-xl border transition-all flex items-center justify-between ${
+                scope === 'empty'
+                  ? 'bg-cyan-500/15 border-cyan-400/50 text-white'
+                  : 'bg-base-900/60 border-white/5 text-slate-300 hover:border-white/15'
+              }`}
+            >
+              <div>
+                <p className="text-xs font-bold">Sadece Eş Anlamlısı Boş Olanlar</p>
+                <p className="text-[11px] text-slate-400">Mevcut eş anlamlılara dokunmaz</p>
+              </div>
+              <span className="text-xs font-black text-cyan-300 bg-cyan-500/15 px-2 py-0.5 rounded-lg">
+                {emptyWords.length}
+              </span>
+            </button>
+
+            {filteredWords.length > 0 && filteredWords.length < words.length && (
+              <button
+                type="button"
+                onClick={() => setScope('filtered')}
+                className={`w-full text-left p-3 rounded-xl border transition-all flex items-center justify-between ${
+                  scope === 'filtered'
+                    ? 'bg-cyan-500/15 border-cyan-400/50 text-white'
+                    : 'bg-base-900/60 border-white/5 text-slate-300 hover:border-white/15'
+                }`}
+              >
+                <div>
+                  <p className="text-xs font-bold">Şu An Filtrelenen Liste</p>
+                  <p className="text-[11px] text-slate-400">Kütüphanede seçili filtredeki kelimeler</p>
+                </div>
+                <span className="text-xs font-black text-cyan-300 bg-cyan-500/15 px-2 py-0.5 rounded-lg">
+                  {filteredWords.length}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Running Progress */}
+        {running && (
+          <div className="mb-5 p-4 rounded-2xl bg-base-900/80 border border-cyan-500/25 space-y-3">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-bold text-cyan-300 animate-pulse">✨ AI eş anlamlıları üretiyor...</span>
+              <span className="font-mono text-white font-bold">
+                {progress.done} / {progress.total} ({percent}%)
+              </span>
+            </div>
+            <div className="h-2.5 w-full bg-base-700 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-cyan-400 to-primary-400 rounded-full transition-all duration-300"
+                style={{ width: `${percent}%` }}
+              />
+            </div>
+            {progress.currentBatch.length > 0 && (
+              <p className="text-[11px] text-slate-400 truncate">
+                İşleniyor: <span className="text-slate-200">{progress.currentBatch.slice(0, 6).join(', ')}...</span>
+              </p>
+            )}
+            <p className="text-[11px] text-emerald-400 font-semibold">
+              ✓ {progress.updated} kelime güncellendi
+            </p>
+          </div>
+        )}
+
+        {/* Done Summary */}
+        {doneSummary && (
+          <div className="mb-5 p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-center space-y-1.5">
+            <div className="text-3xl">{doneSummary.cancelled ? '⏸️' : '🎉'}</div>
+            <p className="text-sm font-black text-white">
+              {doneSummary.cancelled ? 'Durduruldu' : 'Güncelleme Tamamlandı!'}
+            </p>
+            <p className="text-xs text-emerald-300">
+              {doneSummary.totalProcessed} kelimeden <b>{doneSummary.updated}</b> tanesinin eş anlamlıları yeni AI sistemiyle güncellendi.
+            </p>
+          </div>
+        )}
+
+        {errorMsg && (
+          <div className="mb-4 p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-xs">
+            ⚠ {errorMsg}
+          </div>
+        )}
+
+        {/* Actions */}
+        <div className="flex gap-2">
+          {running ? (
+            <button
+              type="button"
+              onClick={handleStop}
+              className="w-full py-3 rounded-xl font-bold text-sm bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 transition-all"
+            >
+              ⏹ Durdur
+            </button>
+          ) : doneSummary ? (
+            <button
+              type="button"
+              onClick={() => { setDoneSummary(null); onClose() }}
+              className="w-full py-3 rounded-xl font-bold text-sm bg-gradient-to-r from-cyan-500 to-primary-500 text-white shadow-lg transition-all"
+            >
+              Harika, Kapat
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={onClose}
+                className="btn-ghost px-4 py-3 text-xs"
+              >
+                İptal
+              </button>
+              <button
+                type="button"
+                disabled={targetList.length === 0}
+                onClick={handleStart}
+                className="flex-1 py-3 px-4 rounded-xl font-bold text-sm bg-gradient-to-r from-cyan-500 to-primary-500 hover:from-cyan-400 hover:to-primary-400 text-white shadow-lg shadow-cyan-500/20 transition-all disabled:opacity-40"
+              >
+                ✨ {targetList.length} Kelimeyi AI ile Güncelle
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
