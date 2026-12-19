@@ -98,7 +98,7 @@ export function StreakModal({ isOpen, onClose, streak }) {
           </div>
 
           <div className="flex justify-between items-center mt-2 text-[11px] text-slate-500">
-            <span>Minimum 10 kelime</span>
+            <span>Minimum 10 kelime · 05:00'a kadar</span>
             <span>{isCompletedToday ? '✅ Tamamlandı' : `%${progressPercent} bitti`}</span>
           </div>
         </div>

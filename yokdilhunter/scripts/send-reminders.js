@@ -54,13 +54,15 @@ async function sendReminders() {
 
   // Calculate local time in Turkey (Europe/Istanbul - UTC+3)
   const now = new Date()
+  // Shift 5 hours back so streak day cutoff is 05:00 AM TR
+  const streakDayNow = new Date(now.getTime() - 5 * 60 * 60 * 1000)
   const trDateFormatter = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Europe/Istanbul',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
   })
-  const todayTrDate = trDateFormatter.format(now) // "YYYY-MM-DD"
+  const todayTrDate = trDateFormatter.format(streakDayNow) // "YYYY-MM-DD"
 
   const trTimeFormatter = new Intl.DateTimeFormat('tr-TR', {
     timeZone: 'Europe/Istanbul',

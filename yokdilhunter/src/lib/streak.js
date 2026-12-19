@@ -11,14 +11,26 @@ import { supabase } from './supabase'
 
 export const DAILY_STREAK_TARGET = 10
 export const FREEZE_COOLDOWN_MS = 14 * 24 * 60 * 60 * 1000 // 14 days
+export const STREAK_DAY_CUTOFF_HOUR = 5 // Study day ends at 05:00 AM instead of midnight
 
-export function getLocalDateString(date = new Date()) {
+export function getEffectiveStreakDate(date = new Date()) {
   const d = new Date(date)
-  if (isNaN(d.getTime())) return ''
+  if (isNaN(d.getTime())) return null
+  // Shift back by 5 hours so late-night study (00:00 - 04:59) counts as the same streak day
+  d.setHours(d.getHours() - STREAK_DAY_CUTOFF_HOUR)
+  return d
+}
+
+export function formatCalendarDate(d) {
+  if (!d || isNaN(d.getTime())) return ''
   const year = d.getFullYear()
   const month = String(d.getMonth() + 1).padStart(2, '0')
   const day = String(d.getDate()).padStart(2, '0')
   return `${year}-${month}-${day}`
+}
+
+export function getLocalDateString(date = new Date()) {
+  return formatCalendarDate(getEffectiveStreakDate(date))
 }
 
 export function getDaysDiff(dateStrA, dateStrB) {

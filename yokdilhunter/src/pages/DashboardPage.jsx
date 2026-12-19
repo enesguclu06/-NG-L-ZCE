@@ -4,6 +4,7 @@ import { useWords } from '../hooks/useWords'
 import { useStreak } from '../hooks/useStreak'
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from 'recharts'
 import { playAudio } from '../lib/audio'
+import { getEffectiveStreakDate, formatCalendarDate, getLocalDateString } from '../lib/streak'
 
 export default function DashboardPage() {
   const { words, fetchWords, loading, error } = useWords()
@@ -59,20 +60,20 @@ export default function DashboardPage() {
     // Recent 5 words
     const recentWords = words.slice(0, 5)
 
-    // ── Activity Data Aggregation ──
-    const today = new Date()
-    const todayStr = today.toISOString().slice(0, 10)
+    // ── Activity Data Aggregation (05:00 AM cutoff synced with streak day) ──
+    const today = getEffectiveStreakDate(new Date())
+    const todayStr = formatCalendarDate(today)
     const activityMap = {}
 
     // Aggregate word creations and reviews
     words.forEach(w => {
       if (w.created_at) {
-        const dStr = w.created_at.slice(0, 10)
-        activityMap[dStr] = (activityMap[dStr] || 0) + 1
+        const dStr = getLocalDateString(w.created_at)
+        if (dStr) activityMap[dStr] = (activityMap[dStr] || 0) + 1
       }
       if (w.last_reviewed_at) {
-        const dStr = w.last_reviewed_at.slice(0, 10)
-        activityMap[dStr] = (activityMap[dStr] || 0) + 1
+        const dStr = getLocalDateString(w.last_reviewed_at)
+        if (dStr) activityMap[dStr] = (activityMap[dStr] || 0) + 1
       }
     })
 
@@ -91,7 +92,7 @@ export default function DashboardPage() {
     for (let i = 6; i >= 0; i--) {
       const d = new Date(today)
       d.setDate(d.getDate() - i)
-      const dStr = d.toISOString().slice(0, 10)
+      const dStr = formatCalendarDate(d)
       const count = activityMap[dStr] || 0
       const dName = dayNames[d.getDay()]
       const fullDName = fullDayNames[d.getDay()]
@@ -129,7 +130,7 @@ export default function DashboardPage() {
       for (let dayIdx = 0; dayIdx < 7; dayIdx++) {
         const d = new Date(startDate)
         d.setDate(startDate.getDate() + (w * 7) + dayIdx)
-        const dStr = d.toISOString().slice(0, 10)
+        const dStr = formatCalendarDate(d)
         const isFuture = d > today
         const count = isFuture ? 0 : (activityMap[dStr] || 0)
 

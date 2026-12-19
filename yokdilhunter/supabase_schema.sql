@@ -123,8 +123,8 @@ $$;
 
 grant execute on function delete_expired_push_subscriptions to anon, authenticated, service_role;
 
--- Streak-Aware Push Subscriptions RPC Function (Gece 23:00 Acil Bildirimleri İçin)
-create or replace function get_all_push_subscriptions_with_streak(p_today text default to_char(now() at time zone 'Europe/Istanbul', 'YYYY-MM-DD'))
+-- Streak-Aware Push Subscriptions RPC Function (Gece 23:00 Acil Bildirimleri İçin, 05:00 gün dönümü)
+create or replace function get_all_push_subscriptions_with_streak(p_today text default to_char((now() at time zone 'Europe/Istanbul') - interval '5 hours', 'YYYY-MM-DD'))
 returns table (
   id uuid,
   user_id uuid,
@@ -161,7 +161,7 @@ as $$
       or exists (
         select 1 from public.words w
         where w.user_id = s.user_id
-          and to_char(w.last_reviewed_at at time zone 'Europe/Istanbul', 'YYYY-MM-DD') = p_today
+          and to_char((w.last_reviewed_at at time zone 'Europe/Istanbul') - interval '5 hours', 'YYYY-MM-DD') = p_today
         group by w.user_id
         having count(w.id) >= 10
       )
