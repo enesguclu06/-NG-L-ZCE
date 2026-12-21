@@ -4,8 +4,9 @@ import { playAudio } from '../../lib/audio'
 import { getLocalDateString } from '../../lib/streak'
 
 export function AiStoryTab({ words = [], decks = [] }) {
-  const [poolMode, setPoolMode] = useState('recent') // 'recent' | 'hard' | 'random' | 'deck'
+  const [poolMode, setPoolMode] = useState('recent') // 'recent' | 'easy' | 'medium' | 'hard' | 'random' | 'deck'
   const [selectedDeckId, setSelectedDeckId] = useState('')
+  const [shuffleSeed, setShuffleSeed] = useState(0)
   const [style, setStyle] = useState('story') // 'story' | 'dialogue'
   const [level, setLevel] = useState('daily') // 'daily' | 'academic'
   const [loading, setLoading] = useState(false)
@@ -29,8 +30,19 @@ export function AiStoryTab({ words = [], decks = [] }) {
     }
   }, [])
 
+  const diffCounts = useMemo(() => ({
+    easy: words.filter(w => w.difficulty === 'easy').length,
+    medium: words.filter(w => w.difficulty === 'medium').length,
+    hard: words.filter(w => w.difficulty === 'hard').length,
+  }), [words])
+
   const selectedWords = useMemo(() => {
     if (!words || words.length === 0) return []
+
+    const pickUpToEight = (list) => {
+      if (list.length <= 8) return list
+      return [...list].sort(() => Math.random() - 0.5).slice(0, 8)
+    }
 
     if (poolMode === 'recent') {
       const todayKey = getLocalDateString(new Date())
@@ -38,23 +50,24 @@ export function AiStoryTab({ words = [], decks = [] }) {
         (w.created_at && getLocalDateString(w.created_at) === todayKey) ||
         (w.last_reviewed_at && getLocalDateString(w.last_reviewed_at) === todayKey)
       )
-      return (todayList.length >= 3 ? todayList : words).slice(0, 8)
+      const base = todayList.length >= 3 ? todayList : words
+      return shuffleSeed > 0 ? pickUpToEight(base) : base.slice(0, 8)
     }
 
-    if (poolMode === 'hard') {
-      const hardList = words.filter(w => w.difficulty === 'hard' || w.difficulty === 'medium')
-      return (hardList.length >= 2 ? hardList : words).slice(0, 8)
+    if (poolMode === 'easy' || poolMode === 'medium' || poolMode === 'hard') {
+      const filtered = words.filter(w => w.difficulty === poolMode)
+      return pickUpToEight(filtered)
     }
 
     if (poolMode === 'deck' && selectedDeckId) {
       const deckWords = words.filter(w => w.deck_id === selectedDeckId)
-      return deckWords.slice(0, 8)
+      return pickUpToEight(deckWords)
     }
 
     // Random 8 words
-    const shuffled = [...words].sort(() => Math.random() - 0.5)
-    return shuffled.slice(0, 8)
-  }, [words, poolMode, selectedDeckId])
+    return pickUpToEight(words)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [words, poolMode, selectedDeckId, shuffleSeed])
 
   async function handleGenerateStory() {
     if (loading || selectedWords.length === 0) return
@@ -193,25 +206,28 @@ export function AiStoryTab({ words = [], decks = [] }) {
           <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider block mb-1.5">
             Kelime Havuzu
           </label>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             {[
-              { key: 'recent', label: '📅 Son / Bugün' },
-              { key: 'hard', label: '🔥 Zorlandıklarım' },
-              { key: 'random', label: '🎲 Rastgele 8' },
-              { key: 'deck', label: '🏷️ Listedeki' },
+              { key: 'recent', label: '📅 Son / Bugün', activeCls: 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200' },
+              { key: 'easy', label: `🟢 Kolay (${diffCounts.easy})`, activeCls: 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200' },
+              { key: 'medium', label: `🟡 Orta (${diffCounts.medium})`, activeCls: 'bg-amber-500/20 border-amber-400/50 text-amber-200' },
+              { key: 'hard', label: `🔴 Zor (${diffCounts.hard})`, activeCls: 'bg-rose-500/20 border-rose-400/50 text-rose-200' },
+              { key: 'random', label: '🎲 Rastgele 8', activeCls: 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200' },
+              { key: 'deck', label: '🏷️ Listedeki', activeCls: 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200' },
             ].map(opt => (
               <button
                 key={opt.key}
                 type="button"
                 onClick={() => {
                   setPoolMode(opt.key)
+                  setShuffleSeed(0)
                   if (opt.key === 'deck' && !selectedDeckId && decks.length > 0) {
                     setSelectedDeckId(decks[0].id)
                   }
                 }}
                 className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition-all ${
                   poolMode === opt.key
-                    ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                    ? opt.activeCls
                     : 'bg-base-900/60 border-white/5 text-slate-400 hover:text-white'
                 }`}
               >
@@ -290,8 +306,8 @@ export function AiStoryTab({ words = [], decks = [] }) {
         </div>
 
         {/* Selected words preview chips */}
-        {selectedWords.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 pt-1">
+        {selectedWords.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
             {selectedWords.map(w => (
               <span
                 key={w.id}
@@ -300,7 +316,19 @@ export function AiStoryTab({ words = [], decks = [] }) {
                 {w.english_word}
               </span>
             ))}
+            <button
+              type="button"
+              onClick={() => setShuffleSeed(s => s + 1)}
+              className="px-2 py-0.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 text-[11px] font-semibold transition-colors"
+              title="Bu havuzdan farklı kelimeler seç"
+            >
+              🔀 Farklı seç
+            </button>
           </div>
+        ) : (
+          <p className="text-xs text-amber-300/90 bg-amber-500/10 border border-amber-500/25 rounded-xl px-3 py-2">
+            Bu havuzda henüz kelime yok. Başka bir havuz seçebilirsin.
+          </p>
         )}
 
         <button
