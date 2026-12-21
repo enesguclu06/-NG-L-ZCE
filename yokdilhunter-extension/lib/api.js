@@ -14,7 +14,7 @@ export async function getTranslationMode() {
     try {
       const data = await chrome.storage.local.get(['translation_mode'])
       if (data?.translation_mode) return data.translation_mode
-    } catch {}
+    } catch { }
   }
   return 'ai'
 }
@@ -23,7 +23,7 @@ export async function setTranslationMode(mode) {
   if (typeof chrome !== 'undefined' && chrome.storage?.local) {
     try {
       await chrome.storage.local.set({ translation_mode: mode === 'classic' ? 'classic' : 'ai' })
-    } catch {}
+    } catch { }
   }
 }
 
@@ -53,10 +53,10 @@ export async function fetchWordData(word, contextSentence = null, mode = null) {
   let dictSynonyms = []
 
   if (dictResult.status === 'fulfilled') {
-    phonetic       = dictResult.value.phonetic         ?? null
-    dictDefinition = dictResult.value.definition      ?? null
-    dictExample    = dictResult.value.example_sentence ?? null
-    dictSynonyms   = dictResult.value.synonyms         ?? []
+    phonetic = dictResult.value.phonetic ?? null
+    dictDefinition = dictResult.value.definition ?? null
+    dictExample = dictResult.value.example_sentence ?? null
+    dictSynonyms = dictResult.value.synonyms ?? []
   }
 
   if (phoneticResult.status === 'fulfilled' && phoneticResult.value) {
@@ -67,7 +67,7 @@ export async function fetchWordData(word, contextSentence = null, mode = null) {
   let wiktExample = null
   if (wiktResult.status === 'fulfilled' && wiktResult.value) {
     wiktDefinition = wiktResult.value.definition ?? null
-    wiktExample    = wiktResult.value.example_sentence ?? null
+    wiktExample = wiktResult.value.example_sentence ?? null
   }
 
   let definition = pickBestDefinition(dictDefinition, wiktDefinition)
@@ -97,9 +97,9 @@ export async function fetchWordData(word, contextSentence = null, mode = null) {
       ])
 
       const lDictDef = lemmaDict.status === 'fulfilled' ? lemmaDict.value?.definition : null
-      const lDictEx  = lemmaDict.status === 'fulfilled' ? lemmaDict.value?.example_sentence : null
+      const lDictEx = lemmaDict.status === 'fulfilled' ? lemmaDict.value?.example_sentence : null
       const lWiktDef = lemmaWikt.status === 'fulfilled' ? lemmaWikt.value?.definition : null
-      const lWiktEx  = lemmaWikt.status === 'fulfilled' ? lemmaWikt.value?.example_sentence : null
+      const lWiktEx = lemmaWikt.status === 'fulfilled' ? lemmaWikt.value?.example_sentence : null
 
       if (isGrammaticalForm) {
         const betterDef = pickBestDefinition(lDictDef, lWiktDef)
@@ -163,7 +163,20 @@ export async function fetchWordData(word, contextSentence = null, mode = null) {
     errors.push(`Dictionary API: ${dictResult.reason?.message ?? 'Bulunamadı'}`)
   }
 
-  return { english_word: word.trim(), phonetic, definition, example_sentence, synonyms, turkish_translation, errors }
+  const word_family = Array.isArray(aiBundle?.family) ? aiBundle.family : []
+  const collocations = Array.isArray(aiBundle?.collocations) ? aiBundle.collocations : []
+
+  return {
+    english_word: word.trim(),
+    phonetic,
+    definition,
+    example_sentence,
+    synonyms,
+    turkish_translation,
+    word_family,
+    collocations,
+    errors,
+  }
 }
 
 function pickBestDefinition(a, b) {
@@ -250,18 +263,18 @@ async function fetchDictionaryData(word) {
   // Score each candidate — prefer verb/adj, medium length, penalise short noun-list style
   const scored = candidates.map(c => {
     let score = 0
-    if (c.pos === 'verb')      score += 30
+    if (c.pos === 'verb') score += 30
     if (c.pos === 'adjective') score += 10
     if (c.text.length >= 30 && c.text.length <= 200) score += 20
-    if (c.text.length < 20)   score -= 30
-    if (/;/.test(c.text))     score -= 15
+    if (c.text.length < 20) score -= 30
+    if (/;/.test(c.text)) score -= 15
     if (/^[A-Z]/.test(c.text) && /[.!?]$/.test(c.text)) score += 10
     return { ...c, score }
   })
   scored.sort((a, b) => b.score - a.score)
 
   const best = scored[0] ?? null
-  const definition       = best?.text ?? null
+  const definition = best?.text ?? null
   // If the best-scoring definition has no example, fall back to the first candidate that does
   const exampleRaw = best?.example
     ?? scored.find(c => c.example)?.example
@@ -301,7 +314,7 @@ async function fetchWiktionaryDefinition(word) {
         }
       }
     }
-    
+
     if (firstDefinition) {
       return { definition: firstDefinition, example_sentence: fallbackExample }
     }
@@ -616,7 +629,7 @@ async function getEffectiveGeminiKey(explicitKey = null) {
       if (stored?.gemini_api_key && stored.gemini_api_key.trim().length >= 8) {
         return stored.gemini_api_key.trim()
       }
-    } catch {}
+    } catch { }
   }
   if (typeof GEMINI_API_KEY === 'string' && GEMINI_API_KEY.trim().length >= 8) {
     return GEMINI_API_KEY.trim()
@@ -700,11 +713,11 @@ function cleanExtSynonymsList(rawList, targetWord) {
   const arr = Array.isArray(rawList)
     ? rawList
     : String(rawList || '')
-        .replace(/```[a-z]*\n?/gi, '')
-        .replace(/```/g, '')
-        .replace(/^.*:/, '')
-        .replace(/^(synonyms?|eş\s*anlamlılar?|here\s+are)[^\n,;]*/gi, '')
-        .split(/[,;\n\r]+/)
+      .replace(/```[a-z]*\n?/gi, '')
+      .replace(/```/g, '')
+      .replace(/^.*:/, '')
+      .replace(/^(synonyms?|eş\s*anlamlılar?|here\s+are)[^\n,;]*/gi, '')
+      .split(/[,;\n\r]+/)
 
   const targetLower = (targetWord || '').trim().toLowerCase()
   const seen = new Set()
@@ -732,7 +745,7 @@ function cleanExtSynonymsList(rawList, targetWord) {
   return result
 }
 
-// ── Single Unified Fast + Accurate AI Bundle (TR + Ordered Synonyms + Example) ─
+// ── Single Unified Fast + Accurate AI Bundle (TR + Ordered Synonyms + Example + Family + Collocations) ─
 export async function fetchGeminiWordBundle(word, apiKey = null) {
   const key = await getEffectiveGeminiKey(apiKey)
   if (!key) return null
@@ -740,11 +753,13 @@ export async function fetchGeminiWordBundle(word, apiKey = null) {
   const prompt = `For the English word "${word}", reply strictly in JSON with exact keys:
 - "tr": 4 most common, natural Turkish meanings comma-separated (no numbering or English words).
 - "syn": array of 5 most commonly used, genuinely distinct English synonyms for "${word}", ordered strictly from most common to least common (exclude "${word}" itself, inflections, and antonyms).
-- "ex": one short, natural, modern English example sentence (10-14 words max) clearly using "${word}" (no archaic words).`
+- "ex": one short, natural, modern English example sentence (10-14 words max) clearly using "${word}" (no archaic words).
+- "family": array of 2 to 4 useful word-family derivatives with Turkish pos & meaning, e.g. [{"word":"reluctance","pos":"isim","tr":"isteksizlik"}]. (Empty array if none exist).
+- "collocations": array of 3 most common natural collocations/preposition patterns, e.g. [{"phrase":"reluctant to admit","tr":"itiraf etmeye isteksiz"}].`
 
   const raw = await callExtGeminiPrompt(prompt, key, {
     temperature: 0.1,
-    maxOutputTokens: 1200,
+    maxOutputTokens: 1600,
     responseMimeType: 'application/json'
   })
   if (!raw) return null
@@ -754,10 +769,23 @@ export async function fetchGeminiWordBundle(word, apiKey = null) {
     const parsed = JSON.parse(cleaned)
     const tr = cleanExtTurkishMeanings(parsed?.tr)
     const syn = cleanExtSynonymsList(parsed?.syn, word)
+    const family = Array.isArray(parsed?.family)
+      ? parsed.family.filter(f => f && typeof f === 'object' && f.word).slice(0, 4).map(f => ({
+          word: String(f.word).trim(),
+          pos: String(f.pos || '').trim(),
+          tr: String(f.tr || '').trim(),
+        }))
+      : []
+    const collocations = Array.isArray(parsed?.collocations)
+      ? parsed.collocations.filter(c => c && typeof c === 'object' && c.phrase).slice(0, 4).map(c => ({
+          phrase: String(c.phrase).trim(),
+          tr: String(c.tr || '').trim(),
+        }))
+      : []
     let ex = typeof parsed?.ex === 'string' ? parsed.ex.replace(/^["'`]+|["'`]+$/g, '').trim() : null
     if (ex && !isCleanModernSentence(ex) && !/^[A-Z]/.test(ex)) ex = null
     if (!tr && syn.length === 0 && !ex) return null
-    return { tr, syn, ex }
+    return { tr, syn, ex, family, collocations }
   } catch {
     return null
   }
@@ -889,7 +917,7 @@ async function fetchWiktionaryExample(word) {
         .replace(/\[\[(?:[^|\]]*\|)?([^\]]+)\]\]/g, '$1')
         .replace(/<[^>]+>/g, '')
         .trim()
-      
+
       const sentences = rawPassage.match(/[^.!?]+[.!?]+/g) || [rawPassage]
       for (const s of sentences) {
         const clean = s.trim()

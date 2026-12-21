@@ -179,15 +179,15 @@ export default function LibraryPage() {
           <p className="text-slate-400 text-xs sm:text-sm mt-0.5">{words.length} kelime kayıtlı</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {/* Bulk AI Synonyms Updater Button */}
+          {/* Bulk AI Synonyms & Insights Updater Button */}
           <button
             onClick={() => setShowBulkSynonyms(true)}
             disabled={words.length === 0}
             className="px-3 py-2 rounded-xl bg-cyan-500/15 border border-cyan-500/35 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25 transition-colors flex items-center gap-1.5 disabled:opacity-40"
-            title="Eski eş anlamlıları yeni AI sistemiyle topluca yenile"
+            title="Eş anlamlıları, kelime ailesini ve kalıpları AI ile topluca ekle/yenile"
           >
             <span>✨</span>
-            <span>Eş Anlam Yenile</span>
+            <span>AI Toplu Güncelle</span>
           </button>
 
           {/* Deck Manager Button */}

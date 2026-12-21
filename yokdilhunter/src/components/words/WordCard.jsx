@@ -1,6 +1,12 @@
 import { useState } from 'react'
 import { playAudio } from '../../lib/audio'
-import { fetchExampleSentence, fetchGeminiSynonyms, fetchGeminiWordInsights } from '../../lib/api'
+import {
+  fetchExampleSentence,
+  fetchGeminiSynonyms,
+  fetchGeminiWordInsights,
+  fetchGeminiMnemonic,
+  getCachedWordInsights,
+} from '../../lib/api'
 import { recordReviewLog } from '../../lib/reviewHistory'
 import { PronunciationModal } from './PronunciationModal'
 
@@ -31,18 +37,35 @@ export function WordCard({ word, onDelete, onUpdate, decks = [] }) {
   const [saving, setSaving] = useState(false)
   const [fetchingExample, setFetchingExample] = useState(false)
   const [fetchingSynonyms, setFetchingSynonyms] = useState(false)
-  const [showInsights, setShowInsights] = useState(false)
-  const [loadingInsights, setLoadingInsights] = useState(false)
-  const [insights, setInsights] = useState(null)
+  const cachedInit = getCachedWordInsights(word.english_word)
+  const autoFamily = (Array.isArray(word.word_family) && word.word_family.length > 0)
+    ? word.word_family
+    : (cachedInit?.family || [])
+  const autoCollocations = (Array.isArray(word.collocations) && word.collocations.length > 0)
+    ? word.collocations
+    : (cachedInit?.collocations || [])
 
-  async function handleToggleInsights() {
-    const next = !showInsights
-    setShowInsights(next)
-    if (next && !insights && !loadingInsights) {
+  const [showMnemonic, setShowMnemonic] = useState(false)
+  const [loadingInsights, setLoadingInsights] = useState(false)
+  const [insights, setInsights] = useState(() => cachedInit || null)
+
+  const displayFamily = (insights?.family?.length > 0) ? insights.family : autoFamily
+  const displayCollocations = (insights?.collocations?.length > 0) ? insights.collocations : autoCollocations
+  const displayMnemonic = insights?.mnemonic || ''
+
+  async function handleToggleMnemonic() {
+    const next = !showMnemonic
+    setShowMnemonic(next)
+    if (next && !displayMnemonic && !loadingInsights) {
       setLoadingInsights(true)
       try {
-        const data = await fetchGeminiWordInsights(word.english_word, word.turkish_translation)
-        setInsights(data)
+        if (displayFamily.length > 0 || displayCollocations.length > 0) {
+          const mnemonic = await fetchGeminiMnemonic(word.english_word, word.turkish_translation)
+          setInsights(prev => ({ ...(prev || {}), family: displayFamily, collocations: displayCollocations, mnemonic }))
+        } else {
+          const data = await fetchGeminiWordInsights(word.english_word, word.turkish_translation)
+          setInsights(data)
+        }
       } finally {
         setLoadingInsights(false)
       }
@@ -349,54 +372,56 @@ export function WordCard({ word, onDelete, onUpdate, decks = [] }) {
             </div>
           )}
 
-          {/* Feature #4: Expandable Word Family / Collocations / Mnemonic */}
+          {/* Auto-saved Word Family & Collocations */}
+          {(displayFamily.length > 0 || displayCollocations.length > 0) && (
+            <div className="p-2.5 rounded-xl bg-base-900/65 border border-amber-500/20 space-y-1.5 text-xs">
+              {displayFamily.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] font-bold text-amber-400 uppercase tracking-wider mr-0.5">Türevler:</span>
+                  {displayFamily.map((f, idx) => (
+                    <span key={idx} className="px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/25 text-amber-200">
+                      <b>{f.word}</b> {f.pos && <span className="opacity-70">({f.pos})</span>}{f.tr ? ` — ${f.tr}` : ''}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {displayCollocations.length > 0 && (
+                <div className="space-y-0.5">
+                  <span className="text-[10px] font-bold text-cyan-400 uppercase tracking-wider block">Kalıplar:</span>
+                  {displayCollocations.map((c, idx) => (
+                    <div key={idx} className="text-slate-200">
+                      <span className="font-semibold text-cyan-300">• {c.phrase}</span>
+                      {c.tr && <span className="text-slate-400"> → {c.tr}</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* On-demand Mnemonic Button */}
           <div className="pt-1">
             <button
               type="button"
-              onClick={handleToggleInsights}
+              onClick={handleToggleMnemonic}
               className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-lg border transition-all ${
-                showInsights
-                  ? 'bg-amber-500/20 border-amber-400/50 text-amber-200 font-bold'
-                  : 'bg-white/[0.04] border-white/10 text-amber-300/90 hover:bg-amber-500/10'
+                showMnemonic
+                  ? 'bg-primary-500/20 border-primary-400/50 text-primary-200 font-bold'
+                  : 'bg-white/[0.04] border-white/10 text-primary-300/90 hover:bg-primary-500/10'
               }`}
             >
-              <span>🧬</span>
-              <span>{showInsights ? 'Türev & İpucunu Gizle' : 'Türev · Kalıp · İpucu'}</span>
+              <span>💡</span>
+              <span>{showMnemonic ? 'Hafıza İpucunu Gizle' : `Hafıza İpucu${displayFamily.length === 0 && displayCollocations.length === 0 ? ' & Türevler' : ''}`}</span>
             </button>
 
-            {showInsights && (
-              <div className="mt-2 p-3 rounded-xl bg-base-900/75 border border-amber-500/20 space-y-2 text-xs animate-fade-in">
+            {showMnemonic && (
+              <div className="mt-2 p-2.5 rounded-xl bg-primary-500/10 border border-primary-500/25 text-xs animate-fade-in">
                 {loadingInsights ? (
-                  <p className="text-amber-300 animate-pulse">✨ AI analiz ediyor...</p>
-                ) : insights ? (
-                  <>
-                    {insights.family?.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {insights.family.map((f, idx) => (
-                          <span key={idx} className="px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/25 text-amber-200">
-                            <b>{f.word}</b> <span className="opacity-70">({f.pos})</span>{f.tr ? ` — ${f.tr}` : ''}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    {insights.collocations?.length > 0 && (
-                      <div className="space-y-0.5">
-                        {insights.collocations.map((c, idx) => (
-                          <div key={idx} className="text-slate-200">
-                            <span className="font-semibold text-cyan-300">• {c.phrase}</span>
-                            {c.tr && <span className="text-slate-400"> → {c.tr}</span>}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    {insights.mnemonic && (
-                      <p className="text-primary-200 bg-primary-500/10 border border-primary-500/20 rounded-lg p-2">
-                        💡 {insights.mnemonic}
-                      </p>
-                    )}
-                  </>
+                  <p className="text-primary-300 animate-pulse">💡 Hafıza ipucu hazırlanıyor...</p>
+                ) : displayMnemonic ? (
+                  <p className="text-primary-200 leading-relaxed">💡 {displayMnemonic}</p>
                 ) : (
-                  <p className="text-slate-400">Bilgi alınamadı.</p>
+                  <p className="text-slate-400">Hafıza ipucu alınamadı.</p>
                 )}
               </div>
             )}

@@ -4,6 +4,7 @@ import { useAuthStore } from '../store/authStore'
 import { sm2Update } from '../lib/spaced'
 import { recordReviewLog } from '../lib/reviewHistory'
 import { getWordVariations } from '../lib/lemmatizer'
+import { saveCachedWordInsights } from '../lib/api'
 
 /**
  * Hook for all word CRUD operations.
@@ -63,7 +64,17 @@ export function useWords() {
       }
     }
 
-    const payload = {
+    const wordFamily = Array.isArray(wordData.word_family) ? wordData.word_family : []
+    const collocations = Array.isArray(wordData.collocations) ? wordData.collocations : []
+
+    if (wordFamily.length > 0 || collocations.length > 0) {
+      saveCachedWordInsights(wordData.english_word, {
+        ...(wordFamily.length > 0 ? { family: wordFamily } : {}),
+        ...(collocations.length > 0 ? { collocations } : {}),
+      })
+    }
+
+    const basePayload = {
       user_id: userId,
       english_word: wordData.english_word.trim(),
       turkish_translation: wordData.turkish_translation ?? null,
@@ -76,29 +87,61 @@ export function useWords() {
       difficulty: 'unrated',
     }
 
-    const { data, error: err } = await supabase
+    let { data, error: err } = await supabase
       .from('words')
-      .insert(payload)
+      .insert({
+        ...basePayload,
+        word_family: wordFamily,
+        collocations,
+      })
       .select()
       .single()
 
+    // Fallback gracefully if user hasn't run ALTER TABLE for word_family/collocations yet
+    if (err && /word_family|collocations|PGRST204|column/i.test(`${err.code || ''} ${err.message || ''}`)) {
+      const retry = await supabase
+        .from('words')
+        .insert(basePayload)
+        .select()
+        .single()
+      data = retry.data
+      err = retry.error
+    }
+
     if (err) throw err
-    setWords(prev => [data, ...prev])
+    setWords(prev => [{ ...data, word_family: data.word_family ?? wordFamily, collocations: data.collocations ?? collocations }, ...prev])
     return data
   }, [userId])
 
 
   // ── Update a word (edit) ──────────────────────────────────────
   const updateWord = useCallback(async (id, updates) => {
-    const { data, error: err } = await supabase
+    let { data, error: err } = await supabase
       .from('words')
       .update(updates)
       .eq('id', id)
       .select()
       .single()
 
+    if (err && ('word_family' in updates || 'collocations' in updates) && /word_family|collocations|PGRST204|column/i.test(`${err.code || ''} ${err.message || ''}`)) {
+      const { word_family: _wf, collocations: _col, ...safeUpdates } = updates
+      if (Object.keys(safeUpdates).length > 0) {
+        const retry = await supabase
+          .from('words')
+          .update(safeUpdates)
+          .eq('id', id)
+          .select()
+          .single()
+        data = retry.data
+        err = retry.error
+      } else {
+        setWords(prev => prev.map(w => w.id === id ? { ...w, ...updates } : w))
+        return updates
+      }
+    }
+
     if (err) throw err
-    setWords(prev => prev.map(w => w.id === id ? data : w))
+    setWords(prev => prev.map(w => w.id === id ? { ...data, ...(updates.word_family && !data.word_family ? { word_family: updates.word_family } : {}), ...(updates.collocations && !data.collocations ? { collocations: updates.collocations } : {}) } : w))
     return data
   }, [])
 

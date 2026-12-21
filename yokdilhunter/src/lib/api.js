@@ -162,7 +162,27 @@ export async function fetchWordData(word, contextSentence = null, options = {}) 
     errors.push(`Dictionary API: ${dictResult.reason?.message ?? 'Bulunamadı'}`)
   }
 
-  return { english_word: word.trim(), phonetic, definition, example_sentence, synonyms, turkish_translation, errors }
+  const word_family = Array.isArray(aiBundle?.family) ? aiBundle.family : []
+  const collocations = Array.isArray(aiBundle?.collocations) ? aiBundle.collocations : []
+
+  if (word_family.length > 0 || collocations.length > 0) {
+    saveCachedWordInsights(trimmed, {
+      ...(word_family.length > 0 ? { family: word_family } : {}),
+      ...(collocations.length > 0 ? { collocations } : {}),
+    })
+  }
+
+  return {
+    english_word: word.trim(),
+    phonetic,
+    definition,
+    example_sentence,
+    synonyms,
+    turkish_translation,
+    word_family,
+    collocations,
+    errors,
+  }
 }
 
 // Pick the cleaner/shorter definition between two sources
@@ -749,7 +769,69 @@ function cleanSynonymsList(rawList, targetWord) {
   return result
 }
 
-// ── Single Unified Fast + Accurate AI Bundle (TR + Ordered Synonyms + Example) ─
+function cleanWordFamilyList(rawList) {
+  if (!Array.isArray(rawList)) return []
+  const seen = new Set()
+  const out = []
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue
+    const word = String(item.word || '').trim()
+    const pos = String(item.pos || '').trim()
+    const tr = String(item.tr || '').trim()
+    if (!word || word.length < 2) continue
+    const lower = word.toLowerCase()
+    if (seen.has(lower)) continue
+    seen.add(lower)
+    out.push({ word, pos, tr })
+    if (out.length >= 4) break
+  }
+  return out
+}
+
+function cleanCollocationsList(rawList) {
+  if (!Array.isArray(rawList)) return []
+  const seen = new Set()
+  const out = []
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue
+    const phrase = String(item.phrase || '').trim()
+    const tr = String(item.tr || '').trim()
+    if (!phrase || phrase.length < 3) continue
+    const lower = phrase.toLowerCase()
+    if (seen.has(lower)) continue
+    seen.add(lower)
+    out.push({ phrase, tr })
+    if (out.length >= 4) break
+  }
+  return out
+}
+
+export function getCachedWordInsights(word) {
+  const cleanWord = String(word || '').trim().toLowerCase()
+  if (!cleanWord) return null
+  try {
+    const raw = localStorage.getItem(`ydh_insights_v1_${cleanWord}`)
+    return raw ? JSON.parse(raw) : null
+  } catch {
+    return null
+  }
+}
+
+export function saveCachedWordInsights(word, partial = {}) {
+  const cleanWord = String(word || '').trim().toLowerCase()
+  if (!cleanWord || !partial || typeof partial !== 'object') return
+  try {
+    const existing = getCachedWordInsights(cleanWord) || {}
+    const merged = {
+      family: Array.isArray(partial.family) ? partial.family : (existing.family || []),
+      collocations: Array.isArray(partial.collocations) ? partial.collocations : (existing.collocations || []),
+      mnemonic: typeof partial.mnemonic === 'string' && partial.mnemonic.trim() ? partial.mnemonic.trim() : (existing.mnemonic || ''),
+    }
+    localStorage.setItem(`ydh_insights_v1_${cleanWord}`, JSON.stringify(merged))
+  } catch {}
+}
+
+// ── Single Unified Fast + Accurate AI Bundle (TR + Ordered Synonyms + Example + Family + Collocations) ─
 export async function fetchGeminiWordBundle(word, apiKey = null) {
   const key = (apiKey || getGeminiApiKey() || '').trim()
   if (!key || key.length < 8) return null
@@ -757,11 +839,13 @@ export async function fetchGeminiWordBundle(word, apiKey = null) {
   const prompt = `For the English word "${word}", reply strictly in JSON with exact keys:
 - "tr": 4 most common, natural Turkish meanings comma-separated (no numbering or English words).
 - "syn": array of 5 most commonly used, genuinely distinct English synonyms for "${word}", ordered strictly from most common to least common (exclude "${word}" itself, inflections, and antonyms).
-- "ex": one short, natural, modern English example sentence (10-14 words max) clearly using "${word}" (no archaic words).`
+- "ex": one short, natural, modern English example sentence (10-14 words max) clearly using "${word}" (no archaic words).
+- "family": array of 2 to 4 useful word-family derivatives with Turkish pos & meaning, e.g. [{"word":"reluctance","pos":"isim","tr":"isteksizlik"}]. (Empty array if none exist).
+- "collocations": array of 3 most common natural collocations/preposition patterns, e.g. [{"phrase":"reluctant to admit","tr":"itiraf etmeye isteksiz"}].`
 
   const raw = await callGeminiPrompt(prompt, key, {
     temperature: 0.1,
-    maxOutputTokens: 1200,
+    maxOutputTokens: 1600,
     responseMimeType: 'application/json'
   })
   if (!raw) return null
@@ -771,10 +855,12 @@ export async function fetchGeminiWordBundle(word, apiKey = null) {
     const parsed = JSON.parse(cleaned)
     const tr = cleanTurkishMeanings(parsed?.tr)
     const syn = cleanSynonymsList(parsed?.syn, word)
+    const family = cleanWordFamilyList(parsed?.family)
+    const collocations = cleanCollocationsList(parsed?.collocations)
     let ex = typeof parsed?.ex === 'string' ? parsed.ex.replace(/^["'`]+|["'`]+$/g, '').trim() : null
     if (ex && !isCleanModernSentence(ex) && !/^[A-Z]/.test(ex)) ex = null
     if (!tr && syn.length === 0 && !ex) return null
-    return { tr, syn, ex }
+    return { tr, syn, ex, family, collocations }
   } catch {
     return null
   }
@@ -1098,6 +1184,51 @@ function parseGeminiJson(raw) {
   }
 }
 
+// ── Bulk AI Enrichment (Synonyms + Word Family + Collocations in batches) ────
+export async function fetchGeminiBulkEnrichment(wordsList = [], apiKey = null) {
+  const key = (apiKey || getGeminiApiKey() || '').trim()
+  if (!key || key.length < 8 || !Array.isArray(wordsList) || wordsList.length === 0) return {}
+
+  const cleanWords = [...new Set(wordsList.map(w => String(w || '').trim()).filter(Boolean))].slice(0, 12)
+  if (cleanWords.length === 0) return {}
+
+  const prompt = `For each English word in the list below, reply strictly as a single JSON object mapping each exact input word (key) to an object with keys:
+- "syn": array of 5 most commonly used, genuinely distinct English synonyms ordered strictly from most common to least common (no target word, no inflections, no antonyms).
+- "family": array of 2 to 3 useful word-family derivatives [{"word":"...","pos":"isim|fiil|sıfat|zarf","tr":"..."}] (empty array if none).
+- "collocations": array of 2 to 3 most common natural collocations/preposition patterns [{"phrase":"...","tr":"..."}].
+Words: ${JSON.stringify(cleanWords)}`
+
+  const raw = await callGeminiPrompt(prompt, key, {
+    temperature: 0.1,
+    maxOutputTokens: 3500,
+    responseMimeType: 'application/json'
+  })
+
+  const parsed = parseGeminiJson(raw)
+  if (!parsed || typeof parsed !== 'object') return {}
+
+  const result = {}
+  for (const orig of cleanWords) {
+    const lowerKey = orig.toLowerCase()
+    const entry = parsed[orig] ?? parsed[lowerKey] ?? parsed[Object.keys(parsed).find(k => k.toLowerCase() === lowerKey)]
+    if (entry && typeof entry === 'object') {
+      const syn = cleanSynonymsList(entry.syn ?? entry.synonyms, orig)
+      const family = cleanWordFamilyList(entry.family)
+      const collocations = cleanCollocationsList(entry.collocations)
+      if (syn.length > 0 || family.length > 0 || collocations.length > 0) {
+        result[lowerKey] = { syn, family, collocations }
+        if (family.length > 0 || collocations.length > 0) {
+          saveCachedWordInsights(orig, {
+            ...(family.length > 0 ? { family } : {}),
+            ...(collocations.length > 0 ? { collocations } : {}),
+          })
+        }
+      }
+    }
+  }
+  return result
+}
+
 // ── Bulk AI Synonyms Updater (Up to ~15-20 words per request) ─────────────────
 export async function fetchGeminiBulkSynonyms(wordsList = [], apiKey = null) {
   const key = (apiKey || getGeminiApiKey() || '').trim()
@@ -1175,6 +1306,33 @@ Reply strictly in JSON with exact keys:
   }
 }
 
+// ── On-demand Mnemonic Only (Lightweight when user clicks Hafıza İpucu) ─────
+export async function fetchGeminiMnemonic(word, turkishTranslation = '', apiKey = null) {
+  const cleanWord = String(word || '').trim().toLowerCase()
+  if (!cleanWord) return ''
+
+  const cached = getCachedWordInsights(cleanWord)
+  if (cached?.mnemonic) return cached.mnemonic
+
+  const key = (apiKey || getGeminiApiKey() || '').trim()
+  if (!key || key.length < 8) return ''
+
+  const prompt = `Write 1 short, clever, memorable Turkish mnemonic / association trick (1-2 complete Turkish sentences) so a Turkish learner never forgets the English word "${word}"${turkishTranslation ? ` (Turkish: ${turkishTranslation})` : ''}.
+Reply strictly in JSON: {"mnemonic": "..."}`
+
+  const raw = await callGeminiPrompt(prompt, key, {
+    temperature: 0.35,
+    maxOutputTokens: 1200,
+    responseMimeType: 'application/json'
+  })
+  const parsed = parseGeminiJson(raw)
+  const mnemonic = String(parsed?.mnemonic || raw || '').replace(/^["'`]+|["'`]+$/g, '').trim()
+  if (mnemonic) {
+    saveCachedWordInsights(cleanWord, { mnemonic })
+  }
+  return mnemonic
+}
+
 // ── Feature #4: Word Family + Collocations + Mnemonic (Cached in localStorage)
 export async function fetchGeminiWordInsights(word, turkishTranslation = '', apiKey = null) {
   const cleanWord = String(word || '').trim().toLowerCase()
@@ -1189,7 +1347,7 @@ export async function fetchGeminiWordInsights(word, turkishTranslation = '', api
         return parsedCache
       }
     }
-  } catch {}
+  } catch { }
 
   const key = (apiKey || getGeminiApiKey() || '').trim()
   if (!key || key.length < 8) return null
@@ -1217,7 +1375,7 @@ Reply strictly in JSON with exact keys:
 
   try {
     localStorage.setItem(cacheKey, JSON.stringify(normalized))
-  } catch {}
+  } catch { }
 
   return normalized
 }

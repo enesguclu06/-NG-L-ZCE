@@ -4,7 +4,9 @@ import {
   fetchExampleSentence,
   fetchGeminiSynonyms,
   fetchGeminiWordInsights,
+  fetchGeminiMnemonic,
   fetchGeminiSentenceFeedback,
+  getCachedWordInsights,
 } from '../../lib/api'
 import { PronunciationModal } from '../words/PronunciationModal'
 
@@ -31,10 +33,19 @@ export function FlashCard({
   const [backExample, setBackExample] = useState(word?.example_sentence ?? '')
   const [backSynonyms, setBackSynonyms] = useState(Array.isArray(word?.synonyms) ? word.synonyms : [])
 
-  // Feature #4: Word Family, Collocations & Mnemonic
-  const [showInsights, setShowInsights] = useState(false)
+  // Word Family & Collocations: auto-loaded from DB or cache (mnemonic stays on-demand!)
+  const cachedInit = getCachedWordInsights(word?.english_word)
+  const autoFamily = (Array.isArray(word?.word_family) && word.word_family.length > 0)
+    ? word.word_family
+    : (cachedInit?.family || [])
+  const autoCollocations = (Array.isArray(word?.collocations) && word.collocations.length > 0)
+    ? word.collocations
+    : (cachedInit?.collocations || [])
+
+  // Feature #4: Mnemonic on demand (+ lazy-fill family/collocations for legacy words)
+  const [showMnemonic, setShowMnemonic] = useState(false)
   const [loadingInsights, setLoadingInsights] = useState(false)
-  const [insights, setInsights] = useState(null)
+  const [insights, setInsights] = useState(() => cachedInit || null)
 
   // Feature #7: Sentence Production & AI Coach
   const [showCoach, setShowCoach] = useState(false)
@@ -59,22 +70,31 @@ export function FlashCard({
 
   useEffect(() => {
     setBackSynonyms(Array.isArray(word?.synonyms) ? word.synonyms : [])
-    setShowInsights(false)
-    setInsights(null)
+    setShowMnemonic(false)
+    setInsights(getCachedWordInsights(word?.english_word) || null)
     setShowCoach(false)
     setUserSentence('')
     setCoachFeedback(null)
-  }, [word?.id, word?.synonyms])
+  }, [word?.id, word?.synonyms, word?.english_word])
 
-  async function handleToggleInsights(e) {
+  const displayFamily = (insights?.family?.length > 0) ? insights.family : autoFamily
+  const displayCollocations = (insights?.collocations?.length > 0) ? insights.collocations : autoCollocations
+  const displayMnemonic = insights?.mnemonic || ''
+
+  async function handleToggleMnemonic(e) {
     e?.stopPropagation()
-    const next = !showInsights
-    setShowInsights(next)
-    if (next && !insights && !loadingInsights && word?.english_word) {
+    const next = !showMnemonic
+    setShowMnemonic(next)
+    if (next && !displayMnemonic && !loadingInsights && word?.english_word) {
       setLoadingInsights(true)
       try {
-        const data = await fetchGeminiWordInsights(word.english_word, word.turkish_translation)
-        setInsights(data)
+        if (displayFamily.length > 0 || displayCollocations.length > 0) {
+          const mnemonic = await fetchGeminiMnemonic(word.english_word, word.turkish_translation)
+          setInsights(prev => ({ ...(prev || {}), family: displayFamily, collocations: displayCollocations, mnemonic }))
+        } else {
+          const data = await fetchGeminiWordInsights(word.english_word, word.turkish_translation)
+          setInsights(data)
+        }
       } finally {
         setLoadingInsights(false)
       }
@@ -403,19 +423,50 @@ export function FlashCard({
             </div>
           )}
 
-          {/* ── Feature #4 & #7: AI Deep Insights + Sentence Coach Toggles ── */}
+          {/* Auto-saved Word Family & Collocations */}
+          {(displayFamily.length > 0 || displayCollocations.length > 0) && (
+            <div className="mb-3 p-3 rounded-2xl bg-base-900/65 border border-amber-500/20 space-y-2 text-xs">
+              {displayFamily.length > 0 && (
+                <div>
+                  <p className="text-[10px] font-bold text-amber-400 uppercase tracking-wider mb-1">Kelime Ailesi (Türevler)</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {displayFamily.map((f, idx) => (
+                      <span key={idx} className="px-2 py-0.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-200">
+                        <b>{f.word}</b> {f.pos && <span className="opacity-70">({f.pos})</span>}{f.tr ? ` — ${f.tr}` : ''}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {displayCollocations.length > 0 && (
+                <div>
+                  <p className="text-[10px] font-bold text-cyan-400 uppercase tracking-wider mb-1">Sık Kullanılan Kalıplar</p>
+                  <div className="space-y-0.5">
+                    {displayCollocations.map((c, idx) => (
+                      <div key={idx} className="text-slate-200">
+                        <span className="font-bold text-cyan-300">• {c.phrase}</span>
+                        {c.tr && <span className="text-slate-400"> → {c.tr}</span>}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ── Feature #4 (On-demand Mnemonic) & #7 (Sentence Coach) Toggles ── */}
           <div className="flex flex-wrap gap-2 mb-3" onClick={e => e.stopPropagation()}>
             <button
               type="button"
-              onClick={handleToggleInsights}
+              onClick={handleToggleMnemonic}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 ${
-                showInsights
-                  ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
-                  : 'bg-white/5 border-white/10 text-amber-300 hover:bg-amber-500/10'
+                showMnemonic
+                  ? 'bg-primary-500/20 border-primary-400/50 text-primary-200'
+                  : 'bg-white/5 border-white/10 text-primary-300 hover:bg-primary-500/10'
               }`}
             >
-              <span>🧬</span>
-              <span>Türev · Kalıp · İpucu</span>
+              <span>💡</span>
+              <span>Hafıza İpucu{displayFamily.length === 0 && displayCollocations.length === 0 ? ' & Türevler' : ''}</span>
             </button>
             <button
               type="button"
@@ -434,50 +485,21 @@ export function FlashCard({
             </button>
           </div>
 
-          {/* Feature #4 Panel */}
-          {showInsights && (
+          {/* Mnemonic On-Demand Panel */}
+          {showMnemonic && (
             <div
               onClick={e => e.stopPropagation()}
-              className="mb-3 p-3.5 rounded-2xl bg-base-900/80 border border-amber-500/25 space-y-2.5 text-xs animate-fade-in"
+              className="mb-3 p-3.5 rounded-2xl bg-primary-500/10 border border-primary-500/25 space-y-2 text-xs animate-fade-in"
             >
               {loadingInsights ? (
-                <p className="text-amber-300 animate-pulse">✨ Kelime ailesi, kalıplar ve hafıza ipucu hazırlanıyor...</p>
-              ) : insights ? (
-                <>
-                  {insights.family?.length > 0 && (
-                    <div>
-                      <p className="text-[10px] font-bold text-amber-400 uppercase tracking-wider mb-1">Kelime Ailesi (Türevler)</p>
-                      <div className="flex flex-wrap gap-1.5">
-                        {insights.family.map((f, idx) => (
-                          <span key={idx} className="px-2 py-0.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-200">
-                            <b>{f.word}</b> <span className="opacity-70">({f.pos})</span>{f.tr ? ` — ${f.tr}` : ''}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {insights.collocations?.length > 0 && (
-                    <div>
-                      <p className="text-[10px] font-bold text-cyan-400 uppercase tracking-wider mb-1">Sık Kullanılan Kalıplar (Collocations)</p>
-                      <div className="space-y-1">
-                        {insights.collocations.map((c, idx) => (
-                          <div key={idx} className="text-slate-200">
-                            <span className="font-bold text-cyan-300">• {c.phrase}</span>
-                            {c.tr && <span className="text-slate-400"> → {c.tr}</span>}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {insights.mnemonic && (
-                    <div className="p-2.5 rounded-xl bg-primary-500/10 border border-primary-500/20">
-                      <p className="text-[10px] font-bold text-primary-300 uppercase tracking-wider mb-0.5">💡 Hafıza İpucu (Mnemonic)</p>
-                      <p className="text-slate-200 leading-relaxed">{insights.mnemonic}</p>
-                    </div>
-                  )}
-                </>
+                <p className="text-primary-300 animate-pulse">💡 Hafıza ipucu hazırlanıyor...</p>
+              ) : displayMnemonic ? (
+                <div>
+                  <p className="text-[10px] font-bold text-primary-300 uppercase tracking-wider mb-0.5">💡 Hafıza İpucu (Mnemonic)</p>
+                  <p className="text-slate-200 leading-relaxed">{displayMnemonic}</p>
+                </div>
               ) : (
-                <p className="text-slate-400">Detay alınamadı, tekrar dene.</p>
+                <p className="text-slate-400">Hafıza ipucu alınamadı, tekrar dene.</p>
               )}
             </div>
           )}

@@ -103,16 +103,28 @@ export async function saveWord(payload) {
   
   payload.user_id = session.user.id;
 
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/words`, {
+  const headers = {
+    ...(await getHeaders(true)),
+    'Prefer': 'return=representation'
+  };
+
+  let res = await fetch(`${SUPABASE_URL}/rest/v1/words`, {
     method: 'POST',
-    headers: {
-      ...(await getHeaders(true)),
-      'Prefer': 'return=representation'
-    },
+    headers,
     body: JSON.stringify(payload),
   });
 
-  const data = await res.json();
+  let data = await res.json();
+  if (!res.ok && ('word_family' in payload || 'collocations' in payload) && /word_family|collocations|PGRST204|column/i.test(`${data?.code || ''} ${data?.message || ''}`)) {
+    const { word_family: _wf, collocations: _col, ...fallbackPayload } = payload;
+    res = await fetch(`${SUPABASE_URL}/rest/v1/words`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(fallbackPayload),
+    });
+    data = await res.json();
+  }
+
   if (!res.ok) throw new Error(data.message || 'Kelime kaydedilemedi');
 
   return data[0];

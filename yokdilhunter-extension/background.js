@@ -426,6 +426,8 @@ async function processAndSaveWord(text, tabId, url, contextSentence = null, mode
       english_word: data.english_word,
       turkish_translation: data.turkish_translation,
       synonyms: data.synonyms,
+      word_family: data.word_family ?? [],
+      collocations: data.collocations ?? [],
       definition: data.definition,
       example_sentence: finalExampleSentence,
       phonetic: data.phonetic,

@@ -1,9 +1,9 @@
 import { useState, useRef } from 'react'
 import { supabase } from '../../lib/supabase'
-import { fetchGeminiBulkSynonyms } from '../../lib/api'
+import { fetchGeminiBulkEnrichment, getCachedWordInsights } from '../../lib/api'
 
 export function BulkSynonymsModal({ isOpen, onClose, words = [], filteredWords = [], onRefresh }) {
-  const [scope, setScope] = useState('all') // 'all' | 'empty' | 'filtered'
+  const [scope, setScope] = useState('all') // 'all' | 'missing' | 'filtered'
   const [running, setRunning] = useState(false)
   const [progress, setProgress] = useState({ done: 0, total: 0, updated: 0, currentBatch: [] })
   const [doneSummary, setDoneSummary] = useState(null)
@@ -12,10 +12,18 @@ export function BulkSynonymsModal({ isOpen, onClose, words = [], filteredWords =
 
   if (!isOpen) return null
 
-  const emptyWords = words.filter(w => !Array.isArray(w.synonyms) || w.synonyms.length === 0)
+  const needsEnrichment = (w) => {
+    const hasSyn = Array.isArray(w.synonyms) && w.synonyms.length > 0
+    const cached = getCachedWordInsights(w.english_word)
+    const hasFam = (Array.isArray(w.word_family) && w.word_family.length > 0) || (cached?.family?.length > 0)
+    const hasCol = (Array.isArray(w.collocations) && w.collocations.length > 0) || (cached?.collocations?.length > 0)
+    return !hasSyn || !hasFam || !hasCol
+  }
+
+  const missingWords = words.filter(needsEnrichment)
   const targetList =
-    scope === 'empty'
-      ? emptyWords
+    scope === 'missing'
+      ? missingWords
       : scope === 'filtered'
         ? filteredWords
         : words
@@ -30,7 +38,7 @@ export function BulkSynonymsModal({ isOpen, onClose, words = [], filteredWords =
     const total = targetList.length
     let done = 0
     let updated = 0
-    const BATCH_SIZE = 15
+    const BATCH_SIZE = 10
 
     setProgress({ done: 0, total, updated: 0, currentBatch: [] })
 
@@ -42,23 +50,43 @@ export function BulkSynonymsModal({ isOpen, onClose, words = [], filteredWords =
         const wordNames = batch.map(w => w.english_word)
         setProgress({ done, total, updated, currentBatch: wordNames })
 
-        const synMap = await fetchGeminiBulkSynonyms(wordNames)
+        const enrichMap = await fetchGeminiBulkEnrichment(wordNames)
 
-        // Persist updated synonyms cleanly to Supabase
         const updatePromises = []
         for (const w of batch) {
-          const newSyns = synMap[(w.english_word || '').trim().toLowerCase()]
-          if (Array.isArray(newSyns) && newSyns.length > 0) {
-            updatePromises.push(
-              supabase
-                .from('words')
-                .update({ synonyms: newSyns })
-                .eq('id', w.id)
-                .then(({ error }) => {
-                  if (!error) updated++
-                })
-            )
+          const item = enrichMap[(w.english_word || '').trim().toLowerCase()]
+          if (!item) continue
+
+          const fullUpdates = {
+            ...(item.syn?.length > 0 ? { synonyms: item.syn } : {}),
+            ...(item.family?.length > 0 ? { word_family: item.family } : {}),
+            ...(item.collocations?.length > 0 ? { collocations: item.collocations } : {}),
           }
+          if (Object.keys(fullUpdates).length === 0) continue
+
+          updatePromises.push(
+            supabase
+              .from('words')
+              .update(fullUpdates)
+              .eq('id', w.id)
+              .then(async ({ error }) => {
+                if (error && /word_family|collocations|PGRST204|column/i.test(`${error.code || ''} ${error.message || ''}`)) {
+                  // Fallback gracefully if DB hasn't added word_family/collocations columns yet
+                  // (localStorage insights cache is already updated inside fetchGeminiBulkEnrichment!)
+                  if (fullUpdates.synonyms) {
+                    const retry = await supabase
+                      .from('words')
+                      .update({ synonyms: fullUpdates.synonyms })
+                      .eq('id', w.id)
+                    if (!retry.error) updated++
+                  } else {
+                    updated++
+                  }
+                } else if (!error) {
+                  updated++
+                }
+              })
+          )
         }
         await Promise.allSettled(updatePromises)
         done += batch.length
@@ -98,11 +126,11 @@ export function BulkSynonymsModal({ isOpen, onClose, words = [], filteredWords =
         <div className="flex items-start justify-between gap-3 mb-4 relative">
           <div>
             <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 text-[11px] font-bold mb-1.5">
-              <span>✨</span> Yapay Zeka Toplu Yenileme
+              <span>✨</span> Yapay Zeka Toplu Zenginleştirme
             </div>
-            <h3 className="text-lg font-black text-white">Eş Anlamlıları Yeni Sisteme Güncelle</h3>
+            <h3 className="text-lg font-black text-white">Kayıtlı Kelimeleri Güncelle</h3>
             <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-              Eski sözlükten gelen alakasız eş anlamlıları temizleyip her kelime için en çok kullanılan 5 farklı eş anlamlıyı sırayla kaydeder.
+              Mevcut kelimelerine en yaygın <b>eş anlamlıları</b>, <b>kelime ailesini (türevleri)</b> ve <b>sık kullanılan kalıpları</b> otomatik olarak ekler.
             </p>
           </div>
           {!running && (
@@ -131,7 +159,7 @@ export function BulkSynonymsModal({ isOpen, onClose, words = [], filteredWords =
             >
               <div>
                 <p className="text-xs font-bold">Tüm Kütüphane (Önerilen)</p>
-                <p className="text-[11px] text-slate-400">Eski tüm saçma eş anlamlıları AI ile baştan düzeltir</p>
+                <p className="text-[11px] text-slate-400">Eş anlamlı + Türevler + Kalıplar tümünü yeniler</p>
               </div>
               <span className="text-xs font-black text-cyan-300 bg-cyan-500/15 px-2 py-0.5 rounded-lg">
                 {words.length}
@@ -140,19 +168,19 @@ export function BulkSynonymsModal({ isOpen, onClose, words = [], filteredWords =
 
             <button
               type="button"
-              onClick={() => setScope('empty')}
+              onClick={() => setScope('missing')}
               className={`w-full text-left p-3 rounded-xl border transition-all flex items-center justify-between ${
-                scope === 'empty'
+                scope === 'missing'
                   ? 'bg-cyan-500/15 border-cyan-400/50 text-white'
                   : 'bg-base-900/60 border-white/5 text-slate-300 hover:border-white/15'
               }`}
             >
               <div>
-                <p className="text-xs font-bold">Sadece Eş Anlamlısı Boş Olanlar</p>
-                <p className="text-[11px] text-slate-400">Mevcut eş anlamlılara dokunmaz</p>
+                <p className="text-xs font-bold">Sadece Eksik Olanlar</p>
+                <p className="text-[11px] text-slate-400">Eş anlam, türev veya kalıbı eksik kelimeler</p>
               </div>
               <span className="text-xs font-black text-cyan-300 bg-cyan-500/15 px-2 py-0.5 rounded-lg">
-                {emptyWords.length}
+                {missingWords.length}
               </span>
             </button>
 
@@ -182,7 +210,7 @@ export function BulkSynonymsModal({ isOpen, onClose, words = [], filteredWords =
         {running && (
           <div className="mb-5 p-4 rounded-2xl bg-base-900/80 border border-cyan-500/25 space-y-3">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-cyan-300 animate-pulse">✨ AI eş anlamlıları üretiyor...</span>
+              <span className="font-bold text-cyan-300 animate-pulse">✨ AI eş anlam, türev ve kalıpları işliyor...</span>
               <span className="font-mono text-white font-bold">
                 {progress.done} / {progress.total} ({percent}%)
               </span>
@@ -209,10 +237,10 @@ export function BulkSynonymsModal({ isOpen, onClose, words = [], filteredWords =
           <div className="mb-5 p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-center space-y-1.5">
             <div className="text-3xl">{doneSummary.cancelled ? '⏸️' : '🎉'}</div>
             <p className="text-sm font-black text-white">
-              {doneSummary.cancelled ? 'Durduruldu' : 'Güncelleme Tamamlandı!'}
+              {doneSummary.cancelled ? 'Durduruldu' : 'Zenginleştirme Tamamlandı!'}
             </p>
             <p className="text-xs text-emerald-300">
-              {doneSummary.totalProcessed} kelimeden <b>{doneSummary.updated}</b> tanesinin eş anlamlıları yeni AI sistemiyle güncellendi.
+              {doneSummary.totalProcessed} kelimeden <b>{doneSummary.updated}</b> tanesi eş anlam, kelime ailesi ve kalıplarla güncellendi.
             </p>
           </div>
         )}
@@ -256,7 +284,7 @@ export function BulkSynonymsModal({ isOpen, onClose, words = [], filteredWords =
                 onClick={handleStart}
                 className="flex-1 py-3 px-4 rounded-xl font-bold text-sm bg-gradient-to-r from-cyan-500 to-primary-500 hover:from-cyan-400 hover:to-primary-400 text-white shadow-lg shadow-cyan-500/20 transition-all disabled:opacity-40"
               >
-                ✨ {targetList.length} Kelimeyi AI ile Güncelle
+                ✨ {targetList.length} Kelimeyi Zenginleştir
               </button>
             </>
           )}

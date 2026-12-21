@@ -13,6 +13,8 @@ create table public.words (
   english_word         text        not null,
   turkish_translation  text,
   synonyms             text[],
+  word_family          jsonb       not null default '[]'::jsonb,
+  collocations         jsonb       not null default '[]'::jsonb,
   definition           text,
   example_sentence     text,        -- Example usage sentence from dictionary API
   phonetic             text,
@@ -202,5 +204,9 @@ create policy "Users can delete their own review sessions"
   using (auth.uid() = user_id);
 
 grant all on table public.review_sessions to postgres, service_role, authenticated, anon;
+
+-- Migration for existing databases: add word_family & collocations columns
+alter table public.words add column if not exists word_family jsonb not null default '[]'::jsonb;
+alter table public.words add column if not exists collocations jsonb not null default '[]'::jsonb;
 
 
