@@ -686,29 +686,38 @@ async function fetchGeminiSentence(word, apiKey) {
   return null
 }
 
-async function callGeminiPrompt(prompt, key, { temperature = 0.1, maxOutputTokens = 1000, responseMimeType = null } = {}) {
+async function callGeminiPrompt(prompt, key, { temperature = 0.1, maxOutputTokens = 1000, responseMimeType = null, timeoutMs = 16000 } = {}) {
   for (const model of GEMINI_MODELS) {
-    try {
-      const generationConfig = { temperature, maxOutputTokens }
-      if (responseMimeType) generationConfig.responseMimeType = responseMimeType
-      const res = await fetchWithTimeout(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
-        16000,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig
-          })
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const generationConfig = { temperature, maxOutputTokens }
+        if (responseMimeType) generationConfig.responseMimeType = responseMimeType
+        const res = await fetchWithTimeout(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`,
+          timeoutMs,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig
+            })
+          }
+        )
+        if (!res.ok) {
+          if ((res.status === 429 || res.status === 503) && attempt === 0) {
+            await new Promise(r => setTimeout(r, 1200))
+            continue
+          }
+          break
         }
-      )
-      if (!res.ok) continue
-      const data = await res.json()
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim()
-      if (text) return text
-    } catch {
-      continue
+        const data = await res.json()
+        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim()
+        if (text) return text
+        break
+      } catch {
+        break
+      }
     }
   }
   return null
@@ -828,7 +837,7 @@ export function saveCachedWordInsights(word, partial = {}) {
       mnemonic: typeof partial.mnemonic === 'string' && partial.mnemonic.trim() ? partial.mnemonic.trim() : (existing.mnemonic || ''),
     }
     localStorage.setItem(`ydh_insights_v1_${cleanWord}`, JSON.stringify(merged))
-  } catch {}
+  } catch { }
 }
 
 // ── Single Unified Fast + Accurate AI Bundle (TR + Ordered Synonyms + Example + Family + Collocations) ─
@@ -1192,7 +1201,7 @@ export async function fetchGeminiBulkEnrichment(wordsList = [], apiKey = null) {
   const cleanWords = [...new Set(wordsList.map(w => String(w || '').trim()).filter(Boolean))].slice(0, 12)
   if (cleanWords.length === 0) return {}
 
-  const prompt = `For each English word in the list below, reply strictly as a single JSON object mapping each exact input word (key) to an object with keys:
+  const prompt = `For each English word in the list below, reply strictly as a single compact JSON object mapping each exact input word (key) to an object with keys:
 - "syn": array of 5 most commonly used, genuinely distinct English synonyms ordered strictly from most common to least common (no target word, no inflections, no antonyms).
 - "family": array of 2 to 3 useful word-family derivatives [{"word":"...","pos":"isim|fiil|sıfat|zarf","tr":"..."}] (empty array if none).
 - "collocations": array of 2 to 3 most common natural collocations/preposition patterns [{"phrase":"...","tr":"..."}].
@@ -1200,8 +1209,9 @@ Words: ${JSON.stringify(cleanWords)}`
 
   const raw = await callGeminiPrompt(prompt, key, {
     temperature: 0.1,
-    maxOutputTokens: 3500,
-    responseMimeType: 'application/json'
+    maxOutputTokens: 6500,
+    responseMimeType: 'application/json',
+    timeoutMs: 25000
   })
 
   const parsed = parseGeminiJson(raw)
@@ -1317,16 +1327,10 @@ export async function fetchGeminiMnemonic(word, turkishTranslation = '', apiKey 
   const key = (apiKey || getGeminiApiKey() || '').trim()
   if (!key || key.length < 8) return ''
 
-  const prompt = `Write 1 short, clever, memorable Turkish mnemonic / association trick (1-2 complete Turkish sentences) so a Turkish learner never forgets the English word "${word}"${turkishTranslation ? ` (Turkish: ${turkishTranslation})` : ''}.
-Reply strictly in JSON: {"mnemonic": "..."}`
+  const prompt = `Write 1 short, clever, memorable Turkish mnemonic / association story (max 2 sentences) so a learner never forgets the English word "${word}"${turkishTranslation ? ` (Turkish: ${turkishTranslation})` : ''}. Return ONLY the Turkish mnemonic text, nothing else.`
 
-  const raw = await callGeminiPrompt(prompt, key, {
-    temperature: 0.35,
-    maxOutputTokens: 1200,
-    responseMimeType: 'application/json'
-  })
-  const parsed = parseGeminiJson(raw)
-  const mnemonic = String(parsed?.mnemonic || raw || '').replace(/^["'`]+|["'`]+$/g, '').trim()
+  const raw = await callGeminiPrompt(prompt, key, { temperature: 0.35, maxOutputTokens: 300 })
+  const mnemonic = String(raw || '').replace(/^["'`]+|["'`]+$/g, '').trim()
   if (mnemonic) {
     saveCachedWordInsights(cleanWord, { mnemonic })
   }

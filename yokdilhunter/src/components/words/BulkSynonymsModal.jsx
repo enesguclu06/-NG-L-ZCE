@@ -5,7 +5,7 @@ import { fetchGeminiBulkEnrichment, getCachedWordInsights } from '../../lib/api'
 export function BulkSynonymsModal({ isOpen, onClose, words = [], filteredWords = [], onRefresh }) {
   const [scope, setScope] = useState('all') // 'all' | 'missing' | 'filtered'
   const [running, setRunning] = useState(false)
-  const [progress, setProgress] = useState({ done: 0, total: 0, updated: 0, currentBatch: [] })
+  const [progress, setProgress] = useState({ done: 0, total: 0, updated: 0, currentBatch: [], phase: 'main' })
   const [doneSummary, setDoneSummary] = useState(null)
   const [errorMsg, setErrorMsg] = useState(null)
   const cancelRef = useRef(false)
@@ -28,75 +28,149 @@ export function BulkSynonymsModal({ isOpen, onClose, words = [], filteredWords =
         ? filteredWords
         : words
 
-  async function handleStart() {
-    if (running || targetList.length === 0) return
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms))
+
+  async function saveWordEnrichment(w, item) {
+    const fullUpdates = {
+      ...(item.syn?.length > 0 ? { synonyms: item.syn } : {}),
+      ...(item.family?.length > 0 ? { word_family: item.family } : {}),
+      ...(item.collocations?.length > 0 ? { collocations: item.collocations } : {}),
+    }
+    if (Object.keys(fullUpdates).length === 0) return false
+
+    const { error } = await supabase
+      .from('words')
+      .update(fullUpdates)
+      .eq('id', w.id)
+
+    if (error && /word_family|collocations|PGRST204|column/i.test(`${error.code || ''} ${error.message || ''}`)) {
+      // Fallback gracefully if DB hasn't added word_family/collocations columns yet
+      // (localStorage insights cache is already updated inside fetchGeminiBulkEnrichment!)
+      if (fullUpdates.synonyms) {
+        const retry = await supabase
+          .from('words')
+          .update({ synonyms: fullUpdates.synonyms })
+          .eq('id', w.id)
+        return !retry.error
+      }
+      return true
+    }
+    return !error
+  }
+
+  async function runEnrichment(listToProcess) {
+    if (running || !listToProcess || listToProcess.length === 0) return
     cancelRef.current = false
     setRunning(true)
     setDoneSummary(null)
     setErrorMsg(null)
 
-    const total = targetList.length
+    const total = listToProcess.length
     let done = 0
     let updated = 0
-    const BATCH_SIZE = 10
+    const missedWords = []
+    const BATCH_SIZE = 5
 
-    setProgress({ done: 0, total, updated: 0, currentBatch: [] })
+    setProgress({ done: 0, total, updated: 0, currentBatch: [], phase: 'main' })
 
     try {
       for (let i = 0; i < total; i += BATCH_SIZE) {
         if (cancelRef.current) break
 
-        const batch = targetList.slice(i, i + BATCH_SIZE)
+        const batch = listToProcess.slice(i, i + BATCH_SIZE)
         const wordNames = batch.map(w => w.english_word)
-        setProgress({ done, total, updated, currentBatch: wordNames })
+        setProgress({ done, total, updated, currentBatch: wordNames, phase: 'main' })
 
         const enrichMap = await fetchGeminiBulkEnrichment(wordNames)
 
-        const updatePromises = []
-        for (const w of batch) {
-          const item = enrichMap[(w.english_word || '').trim().toLowerCase()]
-          if (!item) continue
+        const saveResults = await Promise.allSettled(
+          batch.map(async (w) => {
+            const item = enrichMap[(w.english_word || '').trim().toLowerCase()]
+            if (!item) return { ok: false, word: w }
+            const ok = await saveWordEnrichment(w, item)
+            return { ok, word: w }
+          })
+        )
 
-          const fullUpdates = {
-            ...(item.syn?.length > 0 ? { synonyms: item.syn } : {}),
-            ...(item.family?.length > 0 ? { word_family: item.family } : {}),
-            ...(item.collocations?.length > 0 ? { collocations: item.collocations } : {}),
+        for (const res of saveResults) {
+          if (res.status === 'fulfilled' && res.value.ok) {
+            updated++
+          } else if (res.status === 'fulfilled') {
+            missedWords.push(res.value.word)
           }
-          if (Object.keys(fullUpdates).length === 0) continue
-
-          updatePromises.push(
-            supabase
-              .from('words')
-              .update(fullUpdates)
-              .eq('id', w.id)
-              .then(async ({ error }) => {
-                if (error && /word_family|collocations|PGRST204|column/i.test(`${error.code || ''} ${error.message || ''}`)) {
-                  // Fallback gracefully if DB hasn't added word_family/collocations columns yet
-                  // (localStorage insights cache is already updated inside fetchGeminiBulkEnrichment!)
-                  if (fullUpdates.synonyms) {
-                    const retry = await supabase
-                      .from('words')
-                      .update({ synonyms: fullUpdates.synonyms })
-                      .eq('id', w.id)
-                    if (!retry.error) updated++
-                  } else {
-                    updated++
-                  }
-                } else if (!error) {
-                  updated++
-                }
-              })
-          )
         }
-        await Promise.allSettled(updatePromises)
+
         done += batch.length
-        setProgress({ done, total, updated, currentBatch: [] })
+        setProgress({ done, total, updated, currentBatch: [], phase: 'main' })
+
+        if (i + BATCH_SIZE < total && !cancelRef.current) {
+          await sleep(350)
+        }
+      }
+
+      // Automatic retry pass in smaller batches for any missed/rate-limited words
+      let finalFailed = []
+      if (!cancelRef.current && missedWords.length > 0) {
+        await sleep(1000)
+        const RETRY_BATCH = 3
+        let retryDone = 0
+        for (let i = 0; i < missedWords.length; i += RETRY_BATCH) {
+          if (cancelRef.current) {
+            finalFailed.push(...missedWords.slice(i))
+            break
+          }
+
+          const batch = missedWords.slice(i, i + RETRY_BATCH)
+          const wordNames = batch.map(w => w.english_word)
+          setProgress({
+            done: retryDone,
+            total: missedWords.length,
+            updated,
+            currentBatch: wordNames,
+            phase: 'retry',
+          })
+
+          const enrichMap = await fetchGeminiBulkEnrichment(wordNames)
+          const saveResults = await Promise.allSettled(
+            batch.map(async (w) => {
+              const item = enrichMap[(w.english_word || '').trim().toLowerCase()]
+              if (!item) return { ok: false, word: w }
+              const ok = await saveWordEnrichment(w, item)
+              return { ok, word: w }
+            })
+          )
+
+          for (const res of saveResults) {
+            if (res.status === 'fulfilled' && res.value.ok) {
+              updated++
+            } else if (res.status === 'fulfilled') {
+              finalFailed.push(res.value.word)
+            }
+          }
+
+          retryDone += batch.length
+          setProgress({
+            done: retryDone,
+            total: missedWords.length,
+            updated,
+            currentBatch: [],
+            phase: 'retry',
+          })
+
+          if (i + RETRY_BATCH < missedWords.length && !cancelRef.current) {
+            await sleep(500)
+          }
+        }
+      } else if (cancelRef.current) {
+        finalFailed = missedWords
       }
 
       if (onRefresh) await onRefresh()
       setDoneSummary({
-        totalProcessed: done,
+        totalProcessed: total,
         updated,
+        failedCount: finalFailed.length,
+        failedWords: finalFailed,
         cancelled: cancelRef.current,
       })
     } catch (err) {
@@ -104,6 +178,10 @@ export function BulkSynonymsModal({ isOpen, onClose, words = [], filteredWords =
     } finally {
       setRunning(false)
     }
+  }
+
+  function handleStart() {
+    runEnrichment(targetList)
   }
 
   function handleStop() {
@@ -210,7 +288,11 @@ export function BulkSynonymsModal({ isOpen, onClose, words = [], filteredWords =
         {running && (
           <div className="mb-5 p-4 rounded-2xl bg-base-900/80 border border-cyan-500/25 space-y-3">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-cyan-300 animate-pulse">✨ AI eş anlam, türev ve kalıpları işliyor...</span>
+              <span className="font-bold text-cyan-300 animate-pulse">
+                {progress.phase === 'retry'
+                  ? '🔄 Eksik kalan kelimeler tekrar deneniyor...'
+                  : '✨ AI eş anlam, türev ve kalıpları işliyor...'}
+              </span>
               <span className="font-mono text-white font-bold">
                 {progress.done} / {progress.total} ({percent}%)
               </span>
@@ -234,14 +316,29 @@ export function BulkSynonymsModal({ isOpen, onClose, words = [], filteredWords =
 
         {/* Done Summary */}
         {doneSummary && (
-          <div className="mb-5 p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-center space-y-1.5">
-            <div className="text-3xl">{doneSummary.cancelled ? '⏸️' : '🎉'}</div>
+          <div className={`mb-5 p-4 rounded-2xl border text-center space-y-1.5 ${
+            doneSummary.failedCount > 0 && !doneSummary.cancelled
+              ? 'bg-amber-500/10 border-amber-500/30'
+              : 'bg-emerald-500/10 border-emerald-500/30'
+          }`}>
+            <div className="text-3xl">
+              {doneSummary.cancelled ? '⏸️' : doneSummary.failedCount > 0 ? '⚠️' : '🎉'}
+            </div>
             <p className="text-sm font-black text-white">
-              {doneSummary.cancelled ? 'Durduruldu' : 'Zenginleştirme Tamamlandı!'}
+              {doneSummary.cancelled
+                ? 'Durduruldu'
+                : doneSummary.failedCount > 0
+                  ? 'Kısmen Tamamlandı'
+                  : 'Zenginleştirme Tamamlandı!'}
             </p>
-            <p className="text-xs text-emerald-300">
+            <p className={`text-xs ${doneSummary.failedCount > 0 && !doneSummary.cancelled ? 'text-amber-200' : 'text-emerald-300'}`}>
               {doneSummary.totalProcessed} kelimeden <b>{doneSummary.updated}</b> tanesi eş anlam, kelime ailesi ve kalıplarla güncellendi.
             </p>
+            {doneSummary.failedCount > 0 && !doneSummary.cancelled && (
+              <p className="text-[11px] text-amber-300/90 pt-1">
+                {doneSummary.failedCount} kelime işlenemedi ({doneSummary.failedWords.slice(0, 4).map(w => w.english_word).join(', ')}{doneSummary.failedCount > 4 ? '...' : ''}). Aşağıdan tekrar deneyebilirsin.
+              </p>
+            )}
           </div>
         )}
 
@@ -262,13 +359,24 @@ export function BulkSynonymsModal({ isOpen, onClose, words = [], filteredWords =
               ⏹ Durdur
             </button>
           ) : doneSummary ? (
-            <button
-              type="button"
-              onClick={() => { setDoneSummary(null); onClose() }}
-              className="w-full py-3 rounded-xl font-bold text-sm bg-gradient-to-r from-cyan-500 to-primary-500 text-white shadow-lg transition-all"
-            >
-              Harika, Kapat
-            </button>
+            <>
+              {doneSummary.failedCount > 0 && !doneSummary.cancelled && (
+                <button
+                  type="button"
+                  onClick={() => runEnrichment(doneSummary.failedWords)}
+                  className="flex-1 py-3 px-4 rounded-xl font-bold text-sm bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 transition-all"
+                >
+                  🔄 Kalan {doneSummary.failedCount} Kelimeyi Dene
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => { setDoneSummary(null); onClose() }}
+                className={`${doneSummary.failedCount > 0 && !doneSummary.cancelled ? 'px-5' : 'w-full'} py-3 rounded-xl font-bold text-sm bg-gradient-to-r from-cyan-500 to-primary-500 text-white shadow-lg transition-all`}
+              >
+                {doneSummary.failedCount > 0 && !doneSummary.cancelled ? 'Kapat' : 'Harika, Kapat'}
+              </button>
+            </>
           ) : (
             <>
               <button
