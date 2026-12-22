@@ -686,7 +686,9 @@ async function fetchGeminiSentence(word, apiKey) {
   return null
 }
 
-async function callGeminiPrompt(prompt, key, { temperature = 0.1, maxOutputTokens = 1000, responseMimeType = null, timeoutMs = 16000 } = {}) {
+async function callGeminiPromptOnce(prompt, key, { temperature, maxOutputTokens, responseMimeType, timeoutMs }) {
+  let sawAuthOrQuotaError = false
+  let lastStatus = null
   for (const model of GEMINI_MODELS) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -705,20 +707,43 @@ async function callGeminiPrompt(prompt, key, { temperature = 0.1, maxOutputToken
           }
         )
         if (!res.ok) {
+          lastStatus = res.status
+          if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 429) {
+            sawAuthOrQuotaError = true
+          }
           if ((res.status === 429 || res.status === 503) && attempt === 0) {
-            await new Promise(r => setTimeout(r, 1200))
+            await new Promise(r => setTimeout(r, 1000))
             continue
           }
           break
         }
         const data = await res.json()
-        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim()
-        if (text) return text
-        break
+        const cand = data?.candidates?.[0]
+        const text = cand?.content?.parts?.[0]?.text?.trim()
+        if (!text) break
+        // Guard against thinking tokens consuming maxOutputTokens and truncating JSON
+        if (responseMimeType === 'application/json') {
+          if (cand?.finishReason === 'MAX_TOKENS' || !parseGeminiJson(text)) {
+            break
+          }
+        }
+        return { text, sawAuthOrQuotaError: false, lastStatus: 200 }
       } catch {
         break
       }
     }
+  }
+  return { text: null, sawAuthOrQuotaError, lastStatus }
+}
+
+async function callGeminiPrompt(prompt, key, { temperature = 0.1, maxOutputTokens = 1000, responseMimeType = null, timeoutMs = 20000 } = {}) {
+  const res = await callGeminiPromptOnce(prompt, key, { temperature, maxOutputTokens, responseMimeType, timeoutMs })
+  if (res.text) return res.text
+
+  // If user had a custom/expired key in localStorage, fall back to built-in default key
+  if (res.sawAuthOrQuotaError && DEFAULT_GEMINI_KEY && key !== DEFAULT_GEMINI_KEY) {
+    const fallback = await callGeminiPromptOnce(prompt, DEFAULT_GEMINI_KEY, { temperature, maxOutputTokens, responseMimeType, timeoutMs })
+    if (fallback.text) return fallback.text
   }
   return null
 }
@@ -854,8 +879,9 @@ export async function fetchGeminiWordBundle(word, apiKey = null) {
 
   const raw = await callGeminiPrompt(prompt, key, {
     temperature: 0.1,
-    maxOutputTokens: 1600,
-    responseMimeType: 'application/json'
+    maxOutputTokens: 3500,
+    responseMimeType: 'application/json',
+    timeoutMs: 22000
   })
   if (!raw) return null
 
@@ -1300,12 +1326,15 @@ Reply strictly in JSON with exact keys:
 
   const raw = await callGeminiPrompt(prompt, key, {
     temperature: 0.4,
-    maxOutputTokens: 2200,
-    responseMimeType: 'application/json'
+    maxOutputTokens: 5000,
+    responseMimeType: 'application/json',
+    timeoutMs: 24000
   })
 
   const parsed = parseGeminiJson(raw)
-  if (!parsed || !parsed.englishText) return null
+  if (!parsed || !parsed.englishText) {
+    throw new Error('Yapay zekâ servisi şu an yoğun veya yanıt zaman aşımına uğradı. Tekrar dener misin?')
+  }
 
   return {
     title: parsed.title || 'AI Hikâye Pratiği',
@@ -1364,7 +1393,7 @@ Reply strictly in JSON with exact keys:
 
   const raw = await callGeminiPrompt(prompt, key, {
     temperature: 0.2,
-    maxOutputTokens: 1500,
+    maxOutputTokens: 3200,
     responseMimeType: 'application/json'
   })
 
@@ -1403,7 +1432,7 @@ Reply strictly in JSON with exact keys:
 
   const raw = await callGeminiPrompt(prompt, key, {
     temperature: 0.15,
-    maxOutputTokens: 1400,
+    maxOutputTokens: 3200,
     responseMimeType: 'application/json'
   })
 
