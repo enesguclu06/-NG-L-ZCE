@@ -76,7 +76,7 @@
   function cleanSubtitleText(raw) {
     if (!raw) return '';
     return raw
-      .replace(/<br\s*[\/]?>/gi, ' ')
+      .replace(/<(?:[a-zA-Z0-9]+:)?br\b[^>]*\/?>/gi, '\n')
       .replace(/<[^>]+>/g, '')
       .replace(/&amp;/g, '&')
       .replace(/&lt;/g, '<')
@@ -85,7 +85,9 @@
       .replace(/&#39;/g, "'")
       .replace(/&apos;/g, "'")
       .replace(/&nbsp;/g, ' ')
-      .replace(/\s+/g, ' ')
+      .replace(/[ \t\f\v]+/g, ' ')
+      .replace(/ *\r?\n */g, '\n')
+      .replace(/\n{2,}/g, '\n')
       .trim();
   }
 
@@ -102,7 +104,7 @@
         if (match) {
           const start = parseTimeSeconds(match[1]);
           const end = parseTimeSeconds(match[2]);
-          const cueText = cleanSubtitleText(lines.slice(i + 1).join(' '));
+          const cueText = cleanSubtitleText(lines.slice(i + 1).join('\n'));
           if (cueText && cueText.length >= 2 && !/^\d+$/.test(cueText)) {
             cues.push({ start, end, text: cueText });
           }
@@ -278,55 +280,80 @@
   }
 
   let lastFetchedTrSubtitleUrl = '';
+  let lastFetchedEnSubtitleUrl = '';
 
   function inspectManifestJson(obj) {
     if (!obj || typeof obj !== 'object') return;
     const candidates = [];
 
-    function walk(o, depth) {
-      if (!o || depth > 6) return;
+    function walk(o, depth, parentKey) {
+      if (!o || depth > 7) return;
       if (Array.isArray(o)) {
         for (const item of o) {
           if (item && typeof item === 'object') {
             const u = item.url || item.subtitleUrl || item.timedTextUrl || item.href || item.src;
             const l = item.languageCode || item.lang || item.displayName || item.language || item.label || item.trackId;
             if (u && typeof u === 'string' && (u.startsWith('http://') || u.startsWith('https://') || u.startsWith('/'))) {
-              candidates.push({ url: u, lang: String(l || '') });
+              const metaStr = `${parentKey || ''} ${item.trackType || ''} ${item.type || ''} ${item.subtype || ''} ${item.trackId || ''} ${item.displayName || ''} ${u}`;
+              const isForced = Boolean(item.isForced || item.forced || item.isForcedNarrative || /forced/i.test(metaStr));
+              const isSdh = Boolean(item.isSdh || /\bsdh\b|\[cc\]|closed.?caption/i.test(metaStr));
+              candidates.push({ url: u, lang: String(l || ''), isForced, isSdh });
             }
           }
-          walk(item, depth + 1);
+          walk(item, depth + 1, parentKey);
         }
       } else if (typeof o === 'object') {
         for (const k of Object.keys(o)) {
-          walk(o[k], depth + 1);
+          walk(o[k], depth + 1, k);
         }
       }
     }
 
-    try { walk(obj, 0); } catch {}
+    try { walk(obj, 0, ''); } catch {}
+    if (candidates.length === 0) return;
 
-    for (const c of candidates) {
-      const l = c.lang.toLowerCase();
-      const isTr = l.includes('tr') || l.includes('turk') || l.includes('türk');
-      if (isTr) {
-        let fullUrl = c.url;
-        if (fullUrl.startsWith('/')) {
-          try { fullUrl = new URL(fullUrl, window.location.origin).href; } catch {}
-        }
-        if (fullUrl === lastFetchedTrSubtitleUrl) continue;
-        lastFetchedTrSubtitleUrl = fullUrl;
+    // Prefer full dialogue tracks over forced-narrative tracks
+    candidates.sort((a, b) => Number(a.isForced) - Number(b.isForced));
 
-        const fetchFn = origFetch || fetch;
-        fetchFn(fullUrl)
-          .then(r => r.text())
-          .then(text => {
-            if (text && text.length > 50) {
-              processSubtitlePayload(fullUrl, text, 'tr');
-            }
-          })
-          .catch(() => {});
-        break; // Found the primary Turkish subtitle track
+    const fetchTrack = (cand, hintLang) => {
+      let fullUrl = cand.url;
+      if (fullUrl.startsWith('/')) {
+        try { fullUrl = new URL(fullUrl, window.location.origin).href; } catch {}
       }
+      if (hintLang === 'tr') {
+        if (fullUrl === lastFetchedTrSubtitleUrl) return;
+        lastFetchedTrSubtitleUrl = fullUrl;
+      } else {
+        if (fullUrl === lastFetchedEnSubtitleUrl) return;
+        lastFetchedEnSubtitleUrl = fullUrl;
+      }
+      const fetchFn = origFetch || fetch;
+      fetchFn(fullUrl)
+        .then(r => r.text())
+        .then(text => {
+          if (text && text.length > 50) {
+            processSubtitlePayload(fullUrl, text, hintLang);
+          }
+        })
+        .catch(() => {});
+    };
+
+    const trCand = candidates.find(c => {
+      const l = c.lang.toLowerCase();
+      return /^(tr|tur)([-_]|$)/.test(l) || l.includes('turk') || l.includes('türk');
+    });
+    if (trCand) fetchTrack(trCand, 'tr');
+
+    // Also preload the English source track from manifest so alignment works even when
+    // Prime Video's player fetches active subtitles inside a Web Worker!
+    const enCands = candidates.filter(c => {
+      const l = c.lang.toLowerCase();
+      return /^(en|eng)([-_]|$)/.test(l) || l.includes('english') || l.includes('ingilizce');
+    });
+    if (enCands.length > 0) {
+      // Prefer clean non-forced dialogue track if available, otherwise non-forced SDH
+      const bestEn = enCands.find(c => !c.isForced && !c.isSdh) || enCands[0];
+      fetchTrack(bestEn, 'en');
     }
   }
 
@@ -349,8 +376,8 @@
 
     // Exclude video/audio media chunks (unless clearly subtitle/timedtext related)
     if (
-      (u.includes('.mp4') || u.includes('.ts') || u.includes('.m4a') || u.includes('.m4v') || u.includes('.webm')) &&
-      !u.includes('sub') && !u.includes('caption') && !u.includes('text')
+      (u.includes('.mp4') || u.includes('.m4s') || u.includes('.dash') || u.includes('.ts') || u.includes('.m4a') || u.includes('.m4v') || u.includes('.webm') || u.includes('.aac')) &&
+      !u.includes('sub') && !u.includes('caption') && !u.includes('text') && !u.includes('ttml') && !u.includes('dfxp') && !u.includes('vtt')
     ) {
       return false;
     }

@@ -979,12 +979,17 @@ function cleanAndMergeCues(rawCues) {
   const merged = [];
   for (const cue of sorted) {
     if (!cue || !cue.text) continue;
-    const cleanText = cue.text.replace(/\s+/g, ' ').trim();
+    const rawLines = String(cue.rawText || cue.text)
+      .replace(/[ \t\f\v]+/g, ' ')
+      .replace(/ *\r?\n */g, '\n')
+      .replace(/\n{2,}/g, '\n')
+      .trim();
+    const cleanText = rawLines.replace(/\s+/g, ' ').trim();
     if (cleanText.length < 2) continue;
     // Ignore sound-effect-only cues (e.g. [MUSIC], [MÜZİK], ♪, [GÜLÜŞMELER])
-    if (/^(\[[^\]]+\]|\([^)]+\)|[♪\s]+)$/.test(cleanText)) continue;
+    if (/^(?:(?:\[[^\]]+\]|\([^)]+\)|♪+)\s*)+$/.test(cleanText)) continue;
     if (merged.length === 0) {
-      merged.push({ start: cue.start, end: cue.end, text: cleanText });
+      merged.push({ start: cue.start, end: cue.end, text: cleanText, rawText: rawLines });
       continue;
     }
     const last = merged[merged.length - 1];
@@ -993,12 +998,13 @@ function cleanAndMergeCues(rawCues) {
     if (Math.abs(cue.start - last.start) <= 0.35) {
       if (!last.text.includes(cleanText)) {
         last.text = `${last.text} ${cleanText}`.trim();
+        last.rawText = `${last.rawText || last.text}\n${rawLines}`.trim();
       }
       last.end = Math.max(last.end, cue.end);
     } else if (cleanText === last.text && Math.abs(cue.start - last.end) <= 0.4) {
       last.end = Math.max(last.end, cue.end);
     } else {
-      merged.push({ start: cue.start, end: cue.end, text: cleanText });
+      merged.push({ start: cue.start, end: cue.end, text: cleanText, rawText: rawLines });
     }
   }
   return merged;
@@ -1019,11 +1025,16 @@ window.addEventListener('message', (event) => {
     const cues = cleanAndMergeCues(raw);
     if (cues && cues.length > 0) {
       if (event.data.lang === 'tr') {
-        officialTurkishCues = cues;
+        // Do not overwrite a full dialogue track with a tiny forced-narrative track
+        if (cues.length >= officialTurkishCues.length * 0.25 || cues.length >= 25) {
+          officialTurkishCues = cues;
+        }
       } else {
-        preloadedSourceCues = cues;
-        const v = document.querySelector('video');
-        preWarmUpcomingCues(v?.currentTime || 0);
+        if (cues.length >= preloadedSourceCues.length * 0.25 || cues.length >= 25) {
+          preloadedSourceCues = cues;
+          const v = document.querySelector('video');
+          preWarmUpcomingCues(v?.currentTime || 0);
+        }
       }
     }
   } else if (event.data.action === 'nav_key') {
@@ -1038,15 +1049,15 @@ function preWarmUpcomingCues(currentTime) {
   lastPreWarmTime = now;
 
   if (preloadedSourceCues && preloadedSourceCues.length > 0) {
-    // Pre-warm full sentence-groups (not cut fragments) so translations are natural
-    const { srcGroups } = getSubtitleAlignment();
+    // Pre-warm full English atomic sentences (not cut fragments) so translations are natural
+    const { enAtoms } = getSubtitleAlignment();
     let count = 0;
-    for (let i = 0; i < srcGroups.length; i++) {
-      const g = srcGroups[i];
-      if (g.start >= now - 5 && g.start <= now + 75) {
-        if (g.text && g.text.length >= 2 && !sentenceCache.has(g.text)) {
+    for (let i = 0; i < enAtoms.length; i++) {
+      const a = enAtoms[i];
+      if (a.start >= now - 5 && a.start <= now + 75) {
+        if (a.text && a.text.length >= 2 && !sentenceCache.has(a.text)) {
           count++;
-          getSentenceTranslation(g.text);
+          getSentenceTranslation(a.text);
           if (count >= 20) break;
         }
       }
@@ -1118,16 +1129,21 @@ function checkVideoEpisodeChange(video) {
 }
 
 function tryLoadSubtitlesFromPerformanceResources() {
-  if (preloadedSourceCues && preloadedSourceCues.length > 0) return;
+  if (preloadedSourceCues.length > 0 && officialTurkishCues.length > 0) return;
   try {
     const entries = performance.getEntriesByType('resource');
-    for (let i = entries.length - 1; i >= 0; i--) {
+    let loaded = 0;
+    const seenUrls = new Set();
+    for (let i = entries.length - 1; i >= 0 && loaded < 4; i--) {
       const r = entries[i];
-      const u = (r.name || '').toLowerCase();
+      if (!r.name || seenUrls.has(r.name)) continue;
+      const u = r.name.toLowerCase();
       if (
         (u.includes('.dfxp') || u.includes('.ttml') || u.includes('.vtt') || u.includes('timedtext') || u.includes('/subtitles') || u.includes('/captions')) &&
-        !u.includes('.mp4') && !u.includes('.m4a') && !u.includes('.ts')
+        !u.includes('.mp4') && !u.includes('.m4s') && !u.includes('.m4a') && !u.includes('.ts')
       ) {
+        seenUrls.add(r.name);
+        loaded++;
         fetch(r.name)
           .then(res => res.text())
           .then(text => {
@@ -1141,7 +1157,6 @@ function tryLoadSubtitlesFromPerformanceResources() {
             }
           })
           .catch(() => {});
-        break;
       }
     }
   } catch {}
@@ -1152,29 +1167,180 @@ window.addEventListener('popstate', () => {
 });
 
 // ==YDH_ALIGN_START==
-// ── Sentence-aware subtitle alignment (fixes "..." fragments & wrong sentence splits) ──
-// Official subtitle tracks split one sentence across several cues using "..." markers
-// (e.g. "Eski grubum bu gece..." + "...şehir merkezinde konser veriyormuş.").
-// English and Turkish tracks also split at different points, so we first rebuild full
-// sentences on both tracks, then align sentence-groups by time overlap.
+// ── Atomic Sentence-Level Subtitle Alignment Engine (Prime Video / Netflix / YouTube) ──
+// Solves ALL three real-world subtitle mismatch modes simultaneously:
+// 1. Continuation fragments ("Eski grubum bu gece..." + "...şehir merkezinde konser veriyormuş.")
+// 2. Multi-sentence / multi-speaker Turkish cues spanning across an English cue boundary
+//    ("-Ne zaman buldunuz? -Dün gece erken saatlerde Otoban 16'da gidiyordum.")
+// 3. Shifted cue timings & 1-to-2 / 2-to-1 sentence count differences via monotonic DP alignment.
+
 const YDH_ELLIPSIS_END_RE = /(\.{2,}|…)\s*["'”’»)\]]*\s*$/;
 const YDH_ELLIPSIS_START_RE = /^\s*["'“‘«(\[]*\s*(\.{2,}|…)\s*/;
 const YDH_TERMINAL_END_RE = /[.!?。！？♪]\s*["'”’»)\]]*\s*$/;
 
+const YDH_ABBREV_SET = new Set([
+  // English abbreviations
+  'mr', 'mrs', 'ms', 'miss', 'mx', 'dr', 'prof', 'st', 'lt', 'sgt', 'capt', 'col', 'gen',
+  'maj', 'cpl', 'pvt', 'det', 'insp', 'supt', 'gov', 'sen', 'rep', 'pres', 'amb', 'rev',
+  'fr', 'jr', 'sr', 'esq', 'hon', 'vs', 'etc', 'al', 'inc', 'corp', 'ltd', 'co', 'dept',
+  'univ', 'assn', 'bros', 'fig', 'vol', 'no', 'mt', 'ft', 'hr', 'min', 'sec', 'approx',
+  'est', 'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
+  // Turkish abbreviations
+  'av', 'doç', 'yd', 'alb', 'yzb', 'tğm', 'üstğm', 'bşk', 'hz', 'vb', 'örn', 'bkz',
+  'dk', 'sn', 'yy', 'cad', 'sok', 'mah', 'apt', 'tel', 'fak', 'böl', 'num', 'say'
+]);
+
+const YDH_TR_ORDINAL_NOUN_RE = /^(?:cadde|cad\.|sokak|sok\.|mahalle|mah\.|bölge|bölüm|sezon|kat|sınıf|yüzyıl|yy\.|madde|gün|ay|yıl|hafta|kez|defa|kişi|grup|tur|adım|derece)\b/iu;
+
+function ydhStripStageTags(s) {
+  if (!s) return '';
+  const cleaned = String(s)
+    .replace(/\[[^\]\d]{2,45}\]/g, ' ')
+    .replace(/\([^)\d]{2,45}\)/g, ' ')
+    .replace(/♪+/g, ' ')
+    .replace(/[ \t\f\v]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .trim();
+  return cleaned.length >= 2 ? cleaned : String(s).trim();
+}
+
+// Splits a single cue's text into atomic sub-cue clauses/sentences (preserving speaker dashes)
+function ydhSplitTextIntoClauses(rawInput) {
+  const cleaned = ydhStripStageTags(rawInput);
+  if (!cleaned) return [];
+
+  // 1. First split on explicit line breaks ONLY where the next line starts a speaker turn (-Speaker)
+  const lines = cleaned.split(/\n+/);
+  const lineGroups = [];
+  for (const line of lines) {
+    const t = line.trim();
+    if (!t) continue;
+    if (lineGroups.length > 0 && /^[-–—]\s*\S/.test(t)) {
+      lineGroups.push(t);
+    } else if (lineGroups.length > 0) {
+      lineGroups[lineGroups.length - 1] += ' ' + t;
+    } else {
+      lineGroups.push(t);
+    }
+  }
+
+  // 2. Within each line group, split on inline speaker dashes & true sentence boundaries (. ! ?)
+  const clauses = [];
+  for (const grp of lineGroups) {
+    const startsWithDash = /^[-–—]/.test(grp);
+    let lastCut = 0;
+    let i = 0;
+    while (i < grp.length) {
+      const ch = grp[i];
+
+      // Check inline speaker dash: e.g. "-Ne zaman buldunuz? -Dün gece..." or "Tamam. -Hayır."
+      if ((ch === ' ' || ch === '\t') && i > lastCut + 1) {
+        let k = i;
+        while (k < grp.length && (grp[k] === ' ' || grp[k] === '\t')) k++;
+        if (k < grp.length && /[-–—]/.test(grp[k])) {
+          const afterDash = grp.slice(k + 1).trimStart();
+          const prevChar = grp[i - 1];
+          if (/^["'“‘«(\[]*\p{Lu}/u.test(afterDash) && (startsWithDash || /[.!?…"”’')\]»]/.test(prevChar))) {
+            const piece = grp.slice(lastCut, i).trim();
+            if (piece) clauses.push(piece);
+            lastCut = k;
+            i = k + 1;
+            continue;
+          }
+        }
+      }
+
+      // Check terminal punctuation (. ! ?)
+      if (ch === '.' || ch === '!' || ch === '?') {
+        let pEnd = i + 1;
+        while (pEnd < grp.length && (grp[pEnd] === '.' || grp[pEnd] === '!' || grp[pEnd] === '?')) pEnd++;
+        const punct = grp.slice(i, pEnd);
+        const isEllipsis = punct.length >= 2 && /^\.+$/.test(punct);
+
+        // Consume optional closing quotes/brackets
+        let qEnd = pEnd;
+        while (qEnd < grp.length && /["'”’»)\]]/.test(grp[qEnd])) qEnd++;
+
+        // Must be followed by whitespace + start of a new sentence
+        if (!isEllipsis && qEnd < grp.length && /\s/.test(grp[qEnd])) {
+          let nextStart = qEnd;
+          while (nextStart < grp.length && /\s/.test(grp[nextStart])) nextStart++;
+          const rest = grp.slice(nextStart);
+
+          if (/^(?:[-–—]\s*)?["'“‘«(\[]*(?:\p{Lu}|\d)/u.test(rest)) {
+            let blocked = false;
+            if (punct === '.') {
+              const before = grp.slice(lastCut, i);
+              const wordMatch = before.match(/([\p{L}\p{N}.]+)$/u);
+              const lastTok = wordMatch ? wordMatch[1] : '';
+              const lastTokClean = lastTok.replace(/\./g, '').toLowerCase();
+
+              // 1) Known English/Turkish abbreviation (Mr., Dr., vs., vb., Cad., ...)
+              if (YDH_ABBREV_SET.has(lastTokClean)) blocked = true;
+              // 2) Single uppercase initial (J. Edgar, A. Smith) or dotted acronym (U.S., F.B.I.)
+              else if (/^(?:\p{Lu}\.)*\p{Lu}$/u.test(lastTok)) blocked = true;
+              // 3) Turkish ordinal number (2. kat, 16. Cadde, 2. Sezon)
+              else if (/^\d+$/.test(lastTok) && (/^\p{Ll}/u.test(rest) || YDH_TR_ORDINAL_NOUN_RE.test(rest))) {
+                blocked = true;
+              }
+            }
+
+            if (!blocked) {
+              const piece = grp.slice(lastCut, qEnd).trim();
+              if (piece) clauses.push(piece);
+              lastCut = nextStart;
+              i = nextStart;
+              continue;
+            }
+          }
+        }
+        i = qEnd;
+        continue;
+      }
+
+      i++;
+    }
+
+    const tail = grp.slice(lastCut).trim();
+    if (tail) clauses.push(tail);
+  }
+
+  return clauses.length > 0 ? clauses : [cleaned.replace(/\s+/g, ' ').trim()];
+}
+
 function ydhIsContinuation(prev, next) {
   if (!prev || !next) return false;
+  // Never merge two clauses that were explicitly split inside the exact same cue
+  if (prev.lastCueIdx === next.cueIdx) return false;
   const gap = next.start - prev.end;
-  if (gap > 2.0) return false;
-  const a = String(prev.text || '').trim();
+  if (gap > 2.0 || gap < -4.0) return false;
+
+  const a = String(prev.lastText || '').trim();
   const b = String(next.text || '').trim();
   if (!a || !b) return false;
+
+  // A new speaker dialogue dash is NEVER a continuation of the previous sentence
+  if (/^[-–—]/.test(b)) return false;
+
+  const prevEndsEllipsis = YDH_ELLIPSIS_END_RE.test(a);
+  const prevIsCompleteSentence = !prevEndsEllipsis && YDH_TERMINAL_END_RE.test(a);
+
+  // A sentence already terminated by . ! ? is complete — never glue the next cue onto it!
+  if (prevIsCompleteSentence) return false;
+
+  // Explicit continuation ellipsis at start of next ("Eski grubum..." + "...şehir merkezinde")
   if (YDH_ELLIPSIS_START_RE.test(b)) return true;
-  if (YDH_ELLIPSIS_END_RE.test(a)) {
-    // "I was thinking..." followed by a new speaker line is NOT a continuation
-    return !/^[-–—]/.test(b);
+
+  // Trailing ellipsis on prev ("Eski grubum bu gece...")
+  if (prevEndsEllipsis) {
+    const bStripped = b.replace(/^["'“‘«(\[\s]+/, '');
+    if (/^\p{Ll}/u.test(bStripped) || gap <= 0.5) return true;
+    return false;
   }
-  if (/^[-–—]/.test(b)) return false; // New speaker dialogue dash
-  if (!YDH_TERMINAL_END_RE.test(a) && gap <= 1.5) return true; // Sentence not finished yet
+
+  // Unfinished sentence (no terminal punctuation: "Elbiselere bakmak istedim ama" + "bana göstermek istemedi.")
+  if (gap <= 1.5) return true;
+
   return false;
 }
 
@@ -1188,11 +1354,11 @@ function ydhJoinSubtitleParts(parts, lang) {
     // Strip continuation ellipsis at the end of every piece except the last one
     if (i < parts.length - 1) p = p.replace(/\s*(\.{2,}|…)(\s*["'”’»)\]]*)\s*$/, '$2');
     if (!p) continue;
-    if (out && out.slice(-1) === '-' ) out = out.slice(0, -1);
+    if (out && out.slice(-1) === '-' && !/\s-$/.test(out)) out = out.slice(0, -1);
     out = out ? `${out} ${p}` : p;
   }
   out = out.replace(/\s+([,.;:!?])/g, '$1').replace(/\s+/g, ' ').trim();
-  // Capitalize first letter if the sentence started mid-way ("...eski" → "Eski")
+  // Capitalize first letter if the sentence started mid-way ("...eski" → "Eski", "...iş" → "İş")
   const m = out.match(/^([\s"'“‘«(\[–—-]*)(\p{Ll})/u);
   if (m) {
     const upper = lang === 'tr' ? m[2].toLocaleUpperCase('tr-TR') : m[2].toUpperCase();
@@ -1201,158 +1367,592 @@ function ydhJoinSubtitleParts(parts, lang) {
   return out;
 }
 
-function ydhBuildSentenceGroups(cues, lang) {
-  const groups = [];
-  if (!Array.isArray(cues) || cues.length === 0) return groups;
+function ydhExtractCognateStems(text) {
+  const stems = new Set();
+  if (!text) return stems;
+  const words = text.split(/[^\p{L}]+/u);
+  for (let idx = 0; idx < words.length; idx++) {
+    const w = words[idx];
+    if (w.length < 4) continue;
+    // Fast ASCII-folded stem without slow ICU toLocaleLowerCase per word
+    const norm = w
+      .replace(/İ/g, 'i')
+      .replace(/I/g, 'i')
+      .toLowerCase()
+      .replace(/[ğ]/g, 'g')
+      .replace(/[ş]/g, 's')
+      .replace(/[ç]/g, 'c')
+      .replace(/[ı]/g, 'i')
+      .replace(/[ö]/g, 'o')
+      .replace(/[ü]/g, 'u')
+      .replace(/ph/g, 'f')
+      .replace(/c(?=[aou])/g, 'k')
+      .replace(/w/g, 'v');
+    if (norm.length >= 5) {
+      stems.add(norm.slice(0, 5));
+    } else if (idx > 0 && w[0] !== w[0].toLowerCase() && norm.length >= 4) {
+      stems.add(norm);
+    }
+  }
+  return stems;
+}
+
+function ydhFinalizeAtom(group, lang) {
+  const text = ydhJoinSubtitleParts(group.parts, lang);
+  const firstRaw = String(group.parts[0] || '').trim();
+  const hasDash = /^[-–—]/.test(firstRaw);
+  const isQ = /\?["'”’»)\]]*$/.test(text);
+  const isExcl = !isQ && /!["'”’»)\]]*$/.test(text);
+  const nums = [...new Set(text.match(/\d+/g) || [])];
+  const stems = ydhExtractCognateStems(text);
+  const alphaLen = text.replace(/[^\p{L}\p{N}]+/gu, '').length;
+  return {
+    start: group.start,
+    end: Math.max(group.start + 0.2, group.end),
+    text,
+    hasDash,
+    isQ,
+    isExcl,
+    nums,
+    stems,
+    charLen: Math.max(1, alphaLen),
+    cueIndices: [...new Set(group.cueIndices)].sort((a, b) => a - b),
+    partCount: group.parts.length,
+  };
+}
+
+// Converts raw cues into clean, continuation-merged Atomic Sentences with interpolated timestamps
+function ydhExtractAtoms(cues, lang) {
+  if (!Array.isArray(cues) || cues.length === 0) return [];
+
+  // Pass 1: Split each raw cue into sub-cue clauses with character-weighted timestamps
+  const flatSegments = [];
+  for (let cIdx = 0; cIdx < cues.length; cIdx++) {
+    const cue = cues[cIdx];
+    if (!cue || !(cue.rawText || cue.text)) continue;
+    const clauses = ydhSplitTextIntoClauses(cue.rawText || cue.text);
+    if (clauses.length === 0) continue;
+
+    const cStart = Number(cue.start) || 0;
+    const cEnd = Math.max(cStart + 0.25, Number(cue.end) || (cStart + 2.0));
+    const totalDur = cEnd - cStart;
+    const weights = clauses.map(cl => Math.max(5, cl.replace(/\s+/g, '').length));
+    const weightSum = weights.reduce((a, b) => a + b, 0) || 1;
+
+    let cursor = cStart;
+    for (let s = 0; s < clauses.length; s++) {
+      const segDur = totalDur * (weights[s] / weightSum);
+      const segEnd = (s === clauses.length - 1) ? cEnd : (cursor + segDur);
+      flatSegments.push({
+        start: cursor,
+        end: segEnd,
+        text: clauses[s],
+        cueIdx: cIdx,
+      });
+      cursor = segEnd;
+    }
+  }
+
+  // Pass 2: Merge cross-cue continuations ("...eski" + "...şehir", unfinished clauses)
+  const rawGroups = [];
   let current = null;
-  for (const cue of cues) {
-    if (!cue || !cue.text) continue;
+  for (const seg of flatSegments) {
     const canExtend = current &&
       current.parts.length < 4 &&
-      (cue.end - current.start) <= 12 &&
-      ydhIsContinuation(current.lastCue, cue);
+      (seg.end - current.start) <= 13 &&
+      ydhIsContinuation(current, seg);
+
     if (canExtend) {
-      current.parts.push(cue.text);
-      current.end = Math.max(current.end, cue.end);
-      current.lastCue = cue;
+      current.parts.push(seg.text);
+      current.end = Math.max(current.end, seg.end);
+      current.lastText = seg.text;
+      current.lastCueIdx = seg.cueIdx;
+      current.cueIndices.push(seg.cueIdx);
     } else {
-      if (current) groups.push(current);
-      current = { start: cue.start, end: cue.end, parts: [cue.text], lastCue: cue };
+      if (current) rawGroups.push(current);
+      current = {
+        start: seg.start,
+        end: seg.end,
+        parts: [seg.text],
+        lastText: seg.text,
+        lastCueIdx: seg.cueIdx,
+        cueIndices: [seg.cueIdx],
+      };
     }
   }
-  if (current) groups.push(current);
-  for (const g of groups) {
-    g.text = ydhJoinSubtitleParts(g.parts, lang);
-    delete g.lastCue;
-  }
-  return groups;
+  if (current) rawGroups.push(current);
+
+  return rawGroups
+    .map(g => ydhFinalizeAtom(g, lang))
+    .filter(a => a.text && a.text.length >= 1);
 }
 
-function ydhOverlap(aStart, aEnd, bStart, bEnd) {
-  return Math.max(0, Math.min(aEnd, bEnd) - Math.max(aStart, bStart));
+function ydhMakeSpan(atoms, from, to) {
+  if (to === from) return atoms[from];
+  let charLen = 0;
+  let isQ = false;
+  let isExcl = false;
+  const numsSet = new Set();
+  const stems = new Set();
+  for (let k = from; k <= to; k++) {
+    const a = atoms[k];
+    charLen += a.charLen;
+    if (a.isQ) isQ = true;
+    if (a.isExcl) isExcl = true;
+    for (const n of a.nums) numsSet.add(n);
+    for (const st of a.stems) stems.add(st);
+  }
+  return {
+    start: atoms[from].start,
+    end: Math.max(atoms[from].end, atoms[to].end),
+    isQ,
+    isExcl: !isQ && isExcl,
+    nums: [...numsSet],
+    stems,
+    charLen,
+  };
 }
 
-// Assigns each Turkish sentence-group to exactly ONE English sentence-group (max overlap)
-// so the previous/next line's translation never leaks into the current one.
-function ydhAlignGroups(srcGroups, trGroups) {
-  const assigned = srcGroups.map(() => []);
-  let startIdx = 0;
-  for (const tr of trGroups) {
-    while (startIdx < srcGroups.length && srcGroups[startIdx].end < tr.start - 3) startIdx++;
-    let best = -1;
-    let bestScore = 0;
-    for (let i = startIdx; i < srcGroups.length; i++) {
-      const s = srcGroups[i];
-      if (s.start > tr.end + 3) break;
-      const ov = ydhOverlap(s.start, s.end, tr.start, tr.end);
-      const trMid = (tr.start + tr.end) / 2;
-      const sMid = (s.start + s.end) / 2;
-      // Prefer real overlap; tiny tie-breaker for midpoint closeness
-      const score = ov > 0 ? ov + 1 / (1 + Math.abs(trMid - sMid)) * 0.01 : 0;
-      if (score > bestScore) {
-        bestScore = score;
-        best = i;
-      }
+function ydhPairAffinity(enSpan, trSpan) {
+  const gap = Math.max(0, enSpan.start - trSpan.end, trSpan.start - enSpan.end);
+  if (gap > 2.6) return -1e9;
+
+  const ov = Math.max(0, Math.min(enSpan.end, trSpan.end) - Math.max(enSpan.start, trSpan.start));
+  const enDur = Math.max(0.3, enSpan.end - enSpan.start);
+  const trDur = Math.max(0.3, trSpan.end - trSpan.start);
+  const minDur = Math.min(enDur, trDur);
+  const unionDur = Math.max(0.45, Math.max(enSpan.end, trSpan.end) - Math.min(enSpan.start, trSpan.start));
+
+  const ovRatio = ov / minDur;
+  const iou = ov / unionDur;
+  const midDiff = Math.abs((enSpan.start + enSpan.end) / 2 - (trSpan.start + trSpan.end) / 2);
+
+  let score = 2.2 * ovRatio + 1.45 * iou - 0.45 * midDiff - 1.25 * gap;
+
+  // Speech-act / Question mark agreement (questions in EN almost always stay questions in TR)
+  if (enSpan.isQ && trSpan.isQ) score += 1.85;
+  else if (enSpan.isQ !== trSpan.isQ) score -= 1.3;
+  else if (enSpan.isExcl && trSpan.isExcl) score += 0.35;
+
+  // Character length plausibility
+  const ratio = Math.max(4, enSpan.charLen) / Math.max(4, trSpan.charLen);
+  const logR = Math.abs(Math.log(ratio));
+  score += Math.max(-1.0, 0.4 - 0.55 * logR);
+
+  // Number anchor match ("Route 16" <-> "Otoban 16'da")
+  if (enSpan.nums.length > 0 && trSpan.nums.length > 0) {
+    for (const n of enSpan.nums) {
+      if (trSpan.nums.includes(n)) { score += 1.5; break; }
     }
-    if (best >= 0) assigned[best].push(tr);
   }
 
-  return srcGroups.map((s, i) => {
-    let list = assigned[i];
-    if (list.length === 0) {
-      // Turkish sentence spans two English groups and was assigned to the neighbour:
-      // reuse the Turkish group overlapping this English group the most
-      let bestTr = null;
-      let bestOv = 0;
-      for (const tr of trGroups) {
-        if (tr.start > s.end + 1) break;
-        const ov = ydhOverlap(s.start, s.end, tr.start, tr.end);
-        if (ov > bestOv) { bestOv = ov; bestTr = tr; }
+  // Proper-noun / cognate stem match ("Mulberry", "Theissens", "Cabernet"<->"kaberne")
+  if (enSpan.stems.size > 0 && trSpan.stems.size > 0) {
+    for (const st of enSpan.stems) {
+      if (trSpan.stems.has(st)) { score += 1.35; break; }
+    }
+  }
+
+  return score;
+}
+
+// Aligns a scene slice of enAtoms[0..M-1] and trAtoms[0..N-1] via exact monotonic DP
+function ydhAlignSceneSlice(enSlice, trSlice, enToTrOut) {
+  const M = enSlice.length;
+  const N = trSlice.length;
+  if (M === 0 || N === 0) return;
+
+  const NEG = -1e12;
+  const dp = Array.from({ length: M + 1 }, () => new Float64Array(N + 1).fill(NEG));
+  const bt = Array.from({ length: M + 1 }, () => new Int8Array(N + 1));
+  // Op codes: 1=(1,1), 2=(1,2), 3=(1,3), 4=(2,1), 5=(3,1), 6=(skip EN), 7=(skip TR)
+
+  dp[0][0] = 0;
+  for (let i = 1; i <= M; i++) {
+    const skipEn = enSlice[i - 1].charLen <= 7 ? -0.08 : -0.95;
+    dp[i][0] = dp[i - 1][0] + skipEn;
+    bt[i][0] = 6;
+  }
+  for (let j = 1; j <= N; j++) {
+    dp[0][j] = dp[0][j - 1] - 0.65;
+    bt[0][j] = 7;
+  }
+
+  for (let i = 1; i <= M; i++) {
+    const e1 = enSlice[i - 1];
+    const skipEnCost = e1.charLen <= 7 ? -0.08 : -0.95;
+
+    for (let j = 1; j <= N; j++) {
+      const t1 = trSlice[j - 1];
+      let best = dp[i - 1][j] + skipEnCost;
+      let op = 6;
+
+      // Skip TR
+      const candSkipTr = dp[i][j - 1] - 0.65;
+      if (candSkipTr > best) { best = candSkipTr; op = 7; }
+
+      // 1 EN <-> 1 TR
+      const s11 = ydhPairAffinity(e1, t1);
+      if (s11 > -1e8) {
+        const cand = dp[i - 1][j - 1] + s11 + 0.65;
+        if (cand > best) { best = cand; op = 1; }
       }
-      if (bestTr && bestOv >= Math.min(0.4, (s.end - s.start) * 0.3)) list = [bestTr];
+
+      // 1 EN <-> 2 TR (same speaker, compatible speech act: don't mix ? question with . answer)
+      if (
+        j >= 2 &&
+        !t1.hasDash &&
+        trSlice[j - 2].isQ === t1.isQ &&
+        (t1.start - trSlice[j - 2].end) <= 1.4
+      ) {
+        const trSpan2 = ydhMakeSpan(trSlice, j - 2, j - 1);
+        const s12 = ydhPairAffinity(e1, trSpan2);
+        if (s12 > -1e8) {
+          const cand = dp[i - 1][j - 2] + s12 + 0.9;
+          if (cand > best) { best = cand; op = 2; }
+        }
+      }
+
+      // 1 EN <-> 3 TR
+      if (
+        j >= 3 &&
+        !t1.hasDash &&
+        !trSlice[j - 2].hasDash &&
+        trSlice[j - 3].isQ === trSlice[j - 2].isQ &&
+        trSlice[j - 2].isQ === t1.isQ &&
+        (t1.start - trSlice[j - 3].end) <= 2.2
+      ) {
+        const trSpan3 = ydhMakeSpan(trSlice, j - 3, j - 1);
+        const s13 = ydhPairAffinity(e1, trSpan3);
+        if (s13 > -1e8) {
+          const cand = dp[i - 1][j - 3] + s13 + 1.05;
+          if (cand > best) { best = cand; op = 3; }
+        }
+      }
+
+      // 2 EN <-> 1 TR (either same English cue, OR one Turkish sentence genuinely spanning >=45% of both consecutive cues with same speech act)
+      if (
+        i >= 2 &&
+        !e1.hasDash &&
+        enSlice[i - 2].isQ === e1.isQ &&
+        (e1.start - enSlice[i - 2].end) <= 1.4
+      ) {
+        const e0 = enSlice[i - 2];
+        const sameCue = e0.cueIndices[0] === e1.cueIndices[0];
+        let fullBoth = sameCue;
+        if (!sameCue && e0.isQ === t1.isQ) {
+          const ov0 = Math.max(0, Math.min(e0.end, t1.end) - Math.max(e0.start, t1.start));
+          const ov1 = Math.max(0, Math.min(e1.end, t1.end) - Math.max(e1.start, t1.start));
+          fullBoth = ov0 >= Math.max(0.3, (e0.end - e0.start) * 0.45) && ov1 >= Math.max(0.3, (e1.end - e1.start) * 0.45);
+        }
+        if (fullBoth) {
+          const enSpan2 = ydhMakeSpan(enSlice, i - 2, i - 1);
+          const s21 = ydhPairAffinity(enSpan2, t1);
+          if (s21 > -1e8) {
+            const cand = dp[i - 2][j - 1] + s21 + 0.9;
+            if (cand > best) { best = cand; op = 4; }
+          }
+        }
+      }
+
+      // 3 EN <-> 1 TR
+      if (
+        i >= 3 &&
+        !e1.hasDash &&
+        !enSlice[i - 2].hasDash &&
+        enSlice[i - 3].isQ === enSlice[i - 2].isQ &&
+        enSlice[i - 2].isQ === e1.isQ &&
+        enSlice[i - 3].cueIndices[0] === e1.cueIndices[0] &&
+        (e1.start - enSlice[i - 3].end) <= 2.2
+      ) {
+        const enSpan3 = ydhMakeSpan(enSlice, i - 3, i - 1);
+        const s31 = ydhPairAffinity(enSpan3, t1);
+        if (s31 > -1e8) {
+          const cand = dp[i - 3][j - 1] + s31 + 1.05;
+          if (cand > best) { best = cand; op = 5; }
+        }
+      }
+
+      dp[i][j] = best;
+      bt[i][j] = op;
     }
-    const seen = new Set();
-    const texts = [];
-    for (const t of list) {
-      if (!seen.has(t.text)) { seen.add(t.text); texts.push(t.text); }
+  }
+
+  // Backtrack optimal alignment
+  let i = M;
+  let j = N;
+  while (i > 0 || j > 0) {
+    const op = bt[i][j];
+    if (op === 1) {
+      enToTrOut[enSlice[i - 1]._idx].push(trSlice[j - 1]);
+      i--; j--;
+    } else if (op === 2) {
+      enToTrOut[enSlice[i - 1]._idx].push(trSlice[j - 2], trSlice[j - 1]);
+      i--; j -= 2;
+    } else if (op === 3) {
+      enToTrOut[enSlice[i - 1]._idx].push(trSlice[j - 3], trSlice[j - 2], trSlice[j - 1]);
+      i--; j -= 3;
+    } else if (op === 4) {
+      enToTrOut[enSlice[i - 2]._idx].push(trSlice[j - 1]);
+      enToTrOut[enSlice[i - 1]._idx].push(trSlice[j - 1]);
+      i -= 2; j--;
+    } else if (op === 5) {
+      enToTrOut[enSlice[i - 3]._idx].push(trSlice[j - 1]);
+      enToTrOut[enSlice[i - 2]._idx].push(trSlice[j - 1]);
+      enToTrOut[enSlice[i - 1]._idx].push(trSlice[j - 1]);
+      i -= 3; j--;
+    } else if (op === 6) {
+      i--;
+    } else {
+      j--;
     }
-    return texts.join(' ').trim();
-  });
+  }
+}
+
+// Formats the Turkish atomic sentences assigned to an on-screen English cue
+function ydhFormatCueTurkish(trAtomsList, srcText) {
+  if (!trAtomsList || trAtomsList.length === 0) return '';
+  const unique = [];
+  const seenIdx = new Set();
+  const seenText = new Set();
+  for (const a of trAtomsList) {
+    const key = a._idx !== undefined ? a._idx : a.text;
+    if (seenIdx.has(key)) continue;
+    seenIdx.add(key);
+    unique.push(a);
+  }
+  unique.sort((a, b) => (a._idx ?? a.start) - (b._idx ?? b.start));
+
+  const dashCount = unique.filter(a => a.hasDash).length;
+  const srcHasDash = /(?:^|\s)[-–—]\s*\p{L}/u.test(String(srcText || ''));
+  const keepDashes = unique.length >= 2 && (dashCount >= 2 || srcHasDash);
+
+  const out = [];
+  for (const a of unique) {
+    let t = a.text;
+    if (!keepDashes) {
+      t = t.replace(/^[-–—]\s*/, '').trim();
+      // Ensure capitalized after stripping leading dash
+      const m = t.match(/^([\s"'“‘«(\[]*)(\p{Ll})/u);
+      if (m) t = m[1] + m[2].toLocaleUpperCase('tr-TR') + t.slice(m[0].length);
+    }
+    if (t && !seenText.has(t)) {
+      seenText.add(t);
+      out.push(t);
+    }
+  }
+  return out.join(' ').trim();
+}
+
+function ydhBuildAlignmentMap(srcCues, trCues) {
+  const enAtoms = ydhExtractAtoms(srcCues, 'en');
+  const trAtoms = ydhExtractAtoms(trCues, 'tr');
+  for (let i = 0; i < enAtoms.length; i++) enAtoms[i]._idx = i;
+  for (let j = 0; j < trAtoms.length; j++) trAtoms[j]._idx = j;
+
+  const enToTr = enAtoms.map(() => []);
+
+  if (enAtoms.length > 0 && trAtoms.length > 0) {
+    // Partition into independent dialogue scenes at silent gaps >= 2.0s for O(N) speed (<2ms/episode)
+    const events = [
+      ...enAtoms.map(a => ({ type: 'en', atom: a, start: a.start, end: a.end })),
+      ...trAtoms.map(a => ({ type: 'tr', atom: a, start: a.start, end: a.end })),
+    ].sort((a, b) => a.start - b.start || a.end - b.end);
+
+    let sceneEn = [];
+    let sceneTr = [];
+    let maxEnd = -Infinity;
+
+    const flushScene = () => {
+      if (sceneEn.length > 0 && sceneTr.length > 0) {
+        ydhAlignSceneSlice(sceneEn, sceneTr, enToTr);
+      }
+      sceneEn = [];
+      sceneTr = [];
+      maxEnd = -Infinity;
+    };
+
+    for (const ev of events) {
+      const gap = maxEnd === -Infinity ? 0 : (ev.start - maxEnd);
+      if (maxEnd !== -Infinity && (gap >= 2.0 || (gap >= 0.6 && (sceneEn.length >= 70 || sceneTr.length >= 70)))) {
+        flushScene();
+      }
+      if (ev.type === 'en') sceneEn.push(ev.atom);
+      else sceneTr.push(ev.atom);
+      if (ev.end > maxEnd) maxEnd = ev.end;
+    }
+    flushScene();
+  }
+
+  // Map each raw English cue index k -> array of assigned trAtoms
+  const cueTrAtoms = (srcCues || []).map(() => []);
+  for (let i = 0; i < enAtoms.length; i++) {
+    const assigned = enToTr[i];
+    if (!assigned || assigned.length === 0) continue;
+    for (const cueIdx of enAtoms[i].cueIndices) {
+      if (cueTrAtoms[cueIdx]) {
+        cueTrAtoms[cueIdx].push(...assigned);
+      }
+    }
+  }
+
+  // Rescue any completely empty raw English cue ONLY if a Turkish atom strongly overlaps it
+  // AND isn't already assigned exclusively to a distinct neighbouring sentence
+  const claimedTr = new Set();
+  for (const list of cueTrAtoms) {
+    for (const t of list) claimedTr.add(t._idx);
+  }
+  for (let k = 0; k < (srcCues || []).length; k++) {
+    if (cueTrAtoms[k].length > 0) continue;
+    const sc = srcCues[k];
+    let bestTr = null;
+    let bestOv = 0;
+    for (const tr of trAtoms) {
+      if (tr.start > sc.end + 0.5) break;
+      if (tr.end < sc.start - 0.5) continue;
+      if (claimedTr.has(tr._idx)) continue;
+      const ov = Math.max(0, Math.min(sc.end, tr.end) - Math.max(sc.start, tr.start));
+      if (ov > bestOv) { bestOv = ov; bestTr = tr; }
+    }
+    if (bestTr && bestOv >= Math.min(0.35, (sc.end - sc.start) * 0.3)) {
+      cueTrAtoms[k].push(bestTr);
+    }
+  }
+
+  const cueTexts = (srcCues || []).map((sc, k) => ydhFormatCueTurkish(cueTrAtoms[k], sc.text));
+  return { enAtoms, trAtoms, cueTrAtoms, cueTexts };
+}
+
+function ydhNormMatch(s) {
+  if (!s) return '';
+  return ydhStripStageTags(s)
+    .toLowerCase()
+    .replace(/['’`]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+// Finds ALL raw English cue indices currently displayed in `sentence` at time `now`
+// (Handles staggered 2-line TTML cues on screen simultaneously, SDH vs non-SDH, smart quotes)
+function ydhFindMatchingSourceCueIndices(srcCues, sentence, now) {
+  if (!srcCues || srcCues.length === 0) return [];
+  const normTarget = ydhNormMatch(sentence);
+  if (!normTarget) return [];
+  const targetWords = normTarget.split(' ').filter(Boolean);
+  if (targetWords.length === 0) return [];
+  const targetSet = new Set(targetWords);
+
+  const hits = [];
+  for (let k = 0; k < srcCues.length; k++) {
+    const c = srcCues[k];
+    if (!c || !c.text) continue;
+    if (c.start > now + 2.8) break;
+    if (c.end < now - 2.8) continue;
+
+    const normCue = ydhNormMatch(c.text);
+    if (!normCue) continue;
+
+    const dist = now < c.start ? (c.start - now) : (now > c.end ? (now - c.end) : 0);
+    const isExact = normCue === normTarget;
+
+    // Word-boundary substring containment (prevents "no" matching inside "know")
+    const paddedT = ` ${normTarget} `;
+    const paddedC = ` ${normCue} `;
+    const cueInTarget = normCue.length >= 3 && paddedT.includes(paddedC);
+    const targetInCue = normTarget.length >= 3 && paddedC.includes(paddedT);
+
+    let wordCov = 0;
+    if (!isExact && !cueInTarget && !targetInCue && dist <= 0.6) {
+      const cueWords = normCue.split(' ').filter(Boolean);
+      if (cueWords.length > 0) {
+        let shared = 0;
+        for (const w of cueWords) if (targetSet.has(w)) shared++;
+        wordCov = shared / Math.min(targetWords.length, cueWords.length);
+      }
+    }
+
+    if (isExact || cueInTarget || targetInCue || wordCov >= 0.75) {
+      hits.push({ idx: k, dist, isExact, normCue });
+    }
+  }
+
+  if (hits.length === 0) return [];
+
+  // 1. If an active cue is an exact full match, return it immediately
+  const activeExact = hits.find(h => h.isExact && h.dist <= 0.35);
+  if (activeExact) return [activeExact.idx];
+
+  // 2. If any hit is currently active at `now` (dist <= 0.3), discard stale/upcoming neighbours!
+  const minDist = Math.min(...hits.map(h => h.dist));
+  const nearHits = hits.filter(h => h.dist <= Math.max(0.3, minDist + 0.25));
+
+  const exactNear = nearHits.find(h => h.isExact);
+  if (exactNear) return [exactNear.idx];
+
+  // 3. Return all distinct simultaneous sub-cues making up the on-screen display
+  return nearHits.map(h => h.idx);
 }
 // ==YDH_ALIGN_END==
 
-let ydhAlignCache = { src: null, tr: null, srcGroups: [], trGroups: [], mapped: [] };
+let ydhAlignCache = { src: null, tr: null, enAtoms: [], trAtoms: [], cueTrAtoms: [], cueTexts: [] };
 function getSubtitleAlignment() {
   if (ydhAlignCache.src !== preloadedSourceCues || ydhAlignCache.tr !== officialTurkishCues) {
-    const srcGroups = ydhBuildSentenceGroups(preloadedSourceCues || [], 'en');
-    const trGroups = ydhBuildSentenceGroups(officialTurkishCues || [], 'tr');
+    const built = ydhBuildAlignmentMap(preloadedSourceCues || [], officialTurkishCues || []);
     ydhAlignCache = {
       src: preloadedSourceCues,
       tr: officialTurkishCues,
-      srcGroups,
-      trGroups,
-      mapped: (srcGroups.length && trGroups.length) ? ydhAlignGroups(srcGroups, trGroups) : [],
+      ...built,
     };
   }
   return ydhAlignCache;
 }
 
-// Finds the English sentence-group index containing the on-screen cue
-function findSourceGroupIndex(sentence, now) {
-  if (!preloadedSourceCues || preloadedSourceCues.length === 0) return -1;
-  const cleanSentence = (sentence || '').replace(/\s+/g, ' ').trim();
-  if (!cleanSentence) return -1;
-  let bestCue = null;
-  let bestDist = Infinity;
-  for (const c of preloadedSourceCues) {
-    if (!c.text) continue;
-    if (c.start > now + 2.5) break;
-    if (c.end < now - 2.5) continue;
-    if (cleanSentence.includes(c.text) || c.text.includes(cleanSentence)) {
-      const dist = now < c.start ? c.start - now : (now > c.end ? now - c.end : 0);
-      if (dist < bestDist) { bestDist = dist; bestCue = c; }
-    }
-  }
-  if (!bestCue) return -1;
-  const { srcGroups } = getSubtitleAlignment();
-  for (let i = 0; i < srcGroups.length; i++) {
-    const g = srcGroups[i];
-    if (g.start <= bestCue.start + 0.01 && bestCue.end <= g.end + 0.01) return i;
-    if (g.start > bestCue.end) break;
-  }
-  return -1;
-}
-
 // Full English sentence (when the platform splits one sentence across several cues)
 function getFullSourceSentence(sentence, videoTime) {
   const now = typeof videoTime === 'number' ? videoTime : (document.querySelector('video')?.currentTime || 0);
-  const idx = findSourceGroupIndex(sentence, now);
-  if (idx < 0) return null;
-  const g = getSubtitleAlignment().srcGroups[idx];
-  return g && g.parts.length > 1 ? g.text : null;
+  const indices = ydhFindMatchingSourceCueIndices(preloadedSourceCues, sentence, now);
+  if (indices.length === 0) return null;
+  const { enAtoms } = getSubtitleAlignment();
+  const matchedSet = new Set(indices);
+  const spanning = enAtoms.filter(a => a.cueIndices.some(ci => matchedSet.has(ci)));
+  if (spanning.length === 0) return null;
+  const hasMultiCueAtom = spanning.some(a => a.partCount > 1 || a.cueIndices.length > 1);
+  return hasMultiCueAtom ? spanning.map(a => a.text).join(' ').trim() : null;
 }
 
 function getOfficialTurkishTranslation(sentence, videoTime) {
   if (!officialTurkishCues || officialTurkishCues.length === 0) return null;
   const now = typeof videoTime === 'number' ? videoTime : (document.querySelector('video')?.currentTime || 0);
+  const alignment = getSubtitleAlignment();
 
-  // 1. Sentence-group alignment with the intercepted English track
-  const idx = findSourceGroupIndex(sentence, now);
-  if (idx >= 0) {
-    const mapped = getSubtitleAlignment().mapped[idx];
-    if (mapped) return mapped;
+  // 1. Primary: Atomic sentence DP alignment with the English source track
+  const indices = ydhFindMatchingSourceCueIndices(preloadedSourceCues, sentence, now);
+  if (indices.length > 0) {
+    if (indices.length === 1) {
+      const mapped = alignment.cueTexts[indices[0]];
+      if (mapped) return mapped;
+    } else {
+      const combinedAtoms = [];
+      for (const idx of indices) {
+        if (alignment.cueTrAtoms[idx]) combinedAtoms.push(...alignment.cueTrAtoms[idx]);
+      }
+      const formatted = ydhFormatCueTurkish(combinedAtoms, sentence);
+      if (formatted) return formatted;
+    }
   }
 
-  // 2. Fallback: Turkish sentence-group active at the current playback clock
-  const { trGroups } = getSubtitleAlignment();
-  const active = trGroups.filter(g => g.start <= (now + 0.15) && (now - 0.15) <= g.end);
+  // 2. Fallback (if source track hasn't arrived yet): query interpolated Turkish atomic sentences
+  const active = alignment.trAtoms.filter(a => a.start <= (now + 0.2) && (now - 0.2) <= a.end);
   if (active.length > 0) {
-    const seen = new Set();
-    const texts = [];
-    for (const g of active) {
-      if (!seen.has(g.text)) { seen.add(g.text); texts.push(g.text); }
+    let filtered = active;
+    if (active.length >= 2 && sentence) {
+      const srcHasQ = /\?/.test(sentence);
+      if (!srcHasQ) {
+        const nonQ = active.filter(a => !a.isQ || Math.abs((a.start + a.end) / 2 - now) < 0.4);
+        if (nonQ.length > 0) filtered = nonQ;
+      }
     }
-    return texts.join(' ');
+    return ydhFormatCueTurkish(filtered, sentence);
   }
 
   return null;
