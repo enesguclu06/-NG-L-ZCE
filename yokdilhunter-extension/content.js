@@ -1038,13 +1038,15 @@ function preWarmUpcomingCues(currentTime) {
   lastPreWarmTime = now;
 
   if (preloadedSourceCues && preloadedSourceCues.length > 0) {
+    // Pre-warm full sentence-groups (not cut fragments) so translations are natural
+    const { srcGroups } = getSubtitleAlignment();
     let count = 0;
-    for (let i = 0; i < preloadedSourceCues.length; i++) {
-      const cue = preloadedSourceCues[i];
-      if (cue.start >= now - 5 && cue.start <= now + 75) {
-        if (cue.text && cue.text.length >= 2 && !sentenceCache.has(cue.text)) {
+    for (let i = 0; i < srcGroups.length; i++) {
+      const g = srcGroups[i];
+      if (g.start >= now - 5 && g.start <= now + 75) {
+        if (g.text && g.text.length >= 2 && !sentenceCache.has(g.text)) {
           count++;
-          getSentenceTranslation(cue.text);
+          getSentenceTranslation(g.text);
           if (count >= 20) break;
         }
       }
@@ -1061,7 +1063,8 @@ function preWarmCurrentOnScreenCue() {
     if (cue && cue.text) {
       const v = document.querySelector('video');
       if (v) trackActiveCue(cue.text, v.currentTime);
-      const text = cue.text.replace(/\s+/g, ' ').trim();
+      const rawText = cue.text.replace(/\s+/g, ' ').trim();
+      const text = getFullSourceSentence(rawText, v?.currentTime) || rawText;
       if (text && text !== lastPreWarmedCueText) {
         lastPreWarmedCueText = text;
         if (!sentenceCache.has(text)) {
@@ -1148,63 +1151,208 @@ window.addEventListener('popstate', () => {
   checkVideoEpisodeChange();
 });
 
+// ==YDH_ALIGN_START==
+// ── Sentence-aware subtitle alignment (fixes "..." fragments & wrong sentence splits) ──
+// Official subtitle tracks split one sentence across several cues using "..." markers
+// (e.g. "Eski grubum bu gece..." + "...şehir merkezinde konser veriyormuş.").
+// English and Turkish tracks also split at different points, so we first rebuild full
+// sentences on both tracks, then align sentence-groups by time overlap.
+const YDH_ELLIPSIS_END_RE = /(\.{2,}|…)\s*["'”’»)\]]*\s*$/;
+const YDH_ELLIPSIS_START_RE = /^\s*["'“‘«(\[]*\s*(\.{2,}|…)\s*/;
+const YDH_TERMINAL_END_RE = /[.!?。！？♪]\s*["'”’»)\]]*\s*$/;
+
+function ydhIsContinuation(prev, next) {
+  if (!prev || !next) return false;
+  const gap = next.start - prev.end;
+  if (gap > 2.0) return false;
+  const a = String(prev.text || '').trim();
+  const b = String(next.text || '').trim();
+  if (!a || !b) return false;
+  if (YDH_ELLIPSIS_START_RE.test(b)) return true;
+  if (YDH_ELLIPSIS_END_RE.test(a)) {
+    // "I was thinking..." followed by a new speaker line is NOT a continuation
+    return !/^[-–—]/.test(b);
+  }
+  if (/^[-–—]/.test(b)) return false; // New speaker dialogue dash
+  if (!YDH_TERMINAL_END_RE.test(a) && gap <= 1.5) return true; // Sentence not finished yet
+  return false;
+}
+
+function ydhJoinSubtitleParts(parts, lang) {
+  let out = '';
+  for (let i = 0; i < parts.length; i++) {
+    let p = String(parts[i] || '').replace(/\s+/g, ' ').trim();
+    if (!p) continue;
+    // Strip continuation ellipsis at the start of every piece
+    p = p.replace(YDH_ELLIPSIS_START_RE, '');
+    // Strip continuation ellipsis at the end of every piece except the last one
+    if (i < parts.length - 1) p = p.replace(/\s*(\.{2,}|…)(\s*["'”’»)\]]*)\s*$/, '$2');
+    if (!p) continue;
+    if (out && out.slice(-1) === '-' ) out = out.slice(0, -1);
+    out = out ? `${out} ${p}` : p;
+  }
+  out = out.replace(/\s+([,.;:!?])/g, '$1').replace(/\s+/g, ' ').trim();
+  // Capitalize first letter if the sentence started mid-way ("...eski" → "Eski")
+  const m = out.match(/^([\s"'“‘«(\[–—-]*)(\p{Ll})/u);
+  if (m) {
+    const upper = lang === 'tr' ? m[2].toLocaleUpperCase('tr-TR') : m[2].toUpperCase();
+    out = m[1] + upper + out.slice(m[0].length);
+  }
+  return out;
+}
+
+function ydhBuildSentenceGroups(cues, lang) {
+  const groups = [];
+  if (!Array.isArray(cues) || cues.length === 0) return groups;
+  let current = null;
+  for (const cue of cues) {
+    if (!cue || !cue.text) continue;
+    const canExtend = current &&
+      current.parts.length < 4 &&
+      (cue.end - current.start) <= 12 &&
+      ydhIsContinuation(current.lastCue, cue);
+    if (canExtend) {
+      current.parts.push(cue.text);
+      current.end = Math.max(current.end, cue.end);
+      current.lastCue = cue;
+    } else {
+      if (current) groups.push(current);
+      current = { start: cue.start, end: cue.end, parts: [cue.text], lastCue: cue };
+    }
+  }
+  if (current) groups.push(current);
+  for (const g of groups) {
+    g.text = ydhJoinSubtitleParts(g.parts, lang);
+    delete g.lastCue;
+  }
+  return groups;
+}
+
+function ydhOverlap(aStart, aEnd, bStart, bEnd) {
+  return Math.max(0, Math.min(aEnd, bEnd) - Math.max(aStart, bStart));
+}
+
+// Assigns each Turkish sentence-group to exactly ONE English sentence-group (max overlap)
+// so the previous/next line's translation never leaks into the current one.
+function ydhAlignGroups(srcGroups, trGroups) {
+  const assigned = srcGroups.map(() => []);
+  let startIdx = 0;
+  for (const tr of trGroups) {
+    while (startIdx < srcGroups.length && srcGroups[startIdx].end < tr.start - 3) startIdx++;
+    let best = -1;
+    let bestScore = 0;
+    for (let i = startIdx; i < srcGroups.length; i++) {
+      const s = srcGroups[i];
+      if (s.start > tr.end + 3) break;
+      const ov = ydhOverlap(s.start, s.end, tr.start, tr.end);
+      const trMid = (tr.start + tr.end) / 2;
+      const sMid = (s.start + s.end) / 2;
+      // Prefer real overlap; tiny tie-breaker for midpoint closeness
+      const score = ov > 0 ? ov + 1 / (1 + Math.abs(trMid - sMid)) * 0.01 : 0;
+      if (score > bestScore) {
+        bestScore = score;
+        best = i;
+      }
+    }
+    if (best >= 0) assigned[best].push(tr);
+  }
+
+  return srcGroups.map((s, i) => {
+    let list = assigned[i];
+    if (list.length === 0) {
+      // Turkish sentence spans two English groups and was assigned to the neighbour:
+      // reuse the Turkish group overlapping this English group the most
+      let bestTr = null;
+      let bestOv = 0;
+      for (const tr of trGroups) {
+        if (tr.start > s.end + 1) break;
+        const ov = ydhOverlap(s.start, s.end, tr.start, tr.end);
+        if (ov > bestOv) { bestOv = ov; bestTr = tr; }
+      }
+      if (bestTr && bestOv >= Math.min(0.4, (s.end - s.start) * 0.3)) list = [bestTr];
+    }
+    const seen = new Set();
+    const texts = [];
+    for (const t of list) {
+      if (!seen.has(t.text)) { seen.add(t.text); texts.push(t.text); }
+    }
+    return texts.join(' ').trim();
+  });
+}
+// ==YDH_ALIGN_END==
+
+let ydhAlignCache = { src: null, tr: null, srcGroups: [], trGroups: [], mapped: [] };
+function getSubtitleAlignment() {
+  if (ydhAlignCache.src !== preloadedSourceCues || ydhAlignCache.tr !== officialTurkishCues) {
+    const srcGroups = ydhBuildSentenceGroups(preloadedSourceCues || [], 'en');
+    const trGroups = ydhBuildSentenceGroups(officialTurkishCues || [], 'tr');
+    ydhAlignCache = {
+      src: preloadedSourceCues,
+      tr: officialTurkishCues,
+      srcGroups,
+      trGroups,
+      mapped: (srcGroups.length && trGroups.length) ? ydhAlignGroups(srcGroups, trGroups) : [],
+    };
+  }
+  return ydhAlignCache;
+}
+
+// Finds the English sentence-group index containing the on-screen cue
+function findSourceGroupIndex(sentence, now) {
+  if (!preloadedSourceCues || preloadedSourceCues.length === 0) return -1;
+  const cleanSentence = (sentence || '').replace(/\s+/g, ' ').trim();
+  if (!cleanSentence) return -1;
+  let bestCue = null;
+  let bestDist = Infinity;
+  for (const c of preloadedSourceCues) {
+    if (!c.text) continue;
+    if (c.start > now + 2.5) break;
+    if (c.end < now - 2.5) continue;
+    if (cleanSentence.includes(c.text) || c.text.includes(cleanSentence)) {
+      const dist = now < c.start ? c.start - now : (now > c.end ? now - c.end : 0);
+      if (dist < bestDist) { bestDist = dist; bestCue = c; }
+    }
+  }
+  if (!bestCue) return -1;
+  const { srcGroups } = getSubtitleAlignment();
+  for (let i = 0; i < srcGroups.length; i++) {
+    const g = srcGroups[i];
+    if (g.start <= bestCue.start + 0.01 && bestCue.end <= g.end + 0.01) return i;
+    if (g.start > bestCue.end) break;
+  }
+  return -1;
+}
+
+// Full English sentence (when the platform splits one sentence across several cues)
+function getFullSourceSentence(sentence, videoTime) {
+  const now = typeof videoTime === 'number' ? videoTime : (document.querySelector('video')?.currentTime || 0);
+  const idx = findSourceGroupIndex(sentence, now);
+  if (idx < 0) return null;
+  const g = getSubtitleAlignment().srcGroups[idx];
+  return g && g.parts.length > 1 ? g.text : null;
+}
+
 function getOfficialTurkishTranslation(sentence, videoTime) {
   if (!officialTurkishCues || officialTurkishCues.length === 0) return null;
   const now = typeof videoTime === 'number' ? videoTime : (document.querySelector('video')?.currentTime || 0);
-  const cleanSentence = (sentence || '').replace(/\s+/g, ' ').trim();
 
-  // 1. Time overlap match with the active English source cue(s)
-  if (preloadedSourceCues && preloadedSourceCues.length > 0) {
-    const matchingSrc = preloadedSourceCues.filter(c => {
-      const isMatch = c.text && (cleanSentence.includes(c.text) || c.text.includes(cleanSentence));
-      const isNear = c.start <= (now + 2.5) && c.end >= (now - 2.5);
-      return isMatch && isNear;
-    });
-
-    if (matchingSrc.length > 0) {
-      const srcStart = Math.min(...matchingSrc.map(c => c.start));
-      const srcEnd = Math.max(...matchingSrc.map(c => c.end));
-
-      // Find all Turkish cues corresponding to this active dialogue span
-      const matchingTr = officialTurkishCues.filter(tr => {
-        const overlapStart = Math.max(srcStart, tr.start);
-        const overlapEnd = Math.min(srcEnd, tr.end);
-        const overlap = Math.max(0, overlapEnd - overlapStart);
-        const trDur = Math.max(0.2, tr.end - tr.start);
-        const trMid = (tr.start + tr.end) / 2;
-        return (overlap / trDur >= 0.35 || overlap >= 0.6) && trMid >= (srcStart - 0.3) && trMid <= (srcEnd + 0.3);
-      }).sort((a, b) => a.start - b.start);
-
-      if (matchingTr.length > 0) {
-        const seen = new Set();
-        const parts = [];
-        for (const t of matchingTr) {
-          if (!seen.has(t.text)) {
-            seen.add(t.text);
-            parts.push(t.text);
-          }
-        }
-        return parts.join(' ');
-      }
-    }
+  // 1. Sentence-group alignment with the intercepted English track
+  const idx = findSourceGroupIndex(sentence, now);
+  if (idx >= 0) {
+    const mapped = getSubtitleAlignment().mapped[idx];
+    if (mapped) return mapped;
   }
 
-  // 2. Direct time-based match at current playback clock (Fallback when source cues didn't intercept)
-  const activeTrCues = officialTurkishCues.filter(c =>
-    c.start <= (now + 0.15) && (now - 0.15) <= c.end
-  );
-
-  if (activeTrCues.length > 0) {
-    activeTrCues.sort((a, b) => a.start - b.start);
+  // 2. Fallback: Turkish sentence-group active at the current playback clock
+  const { trGroups } = getSubtitleAlignment();
+  const active = trGroups.filter(g => g.start <= (now + 0.15) && (now - 0.15) <= g.end);
+  if (active.length > 0) {
     const seen = new Set();
-    const parts = [];
-    for (const l of activeTrCues) {
-      if (!seen.has(l.text)) {
-        seen.add(l.text);
-        parts.push(l.text);
-      }
+    const texts = [];
+    for (const g of active) {
+      if (!seen.has(g.text)) { seen.add(g.text); texts.push(g.text); }
     }
-    return parts.join(' ');
+    return texts.join(' ');
   }
 
   return null;
@@ -1333,9 +1481,12 @@ function showSubBar(sentence, anchorRect, isDual = false) {
     return;
   }
 
+  // When the platform cut one English sentence into several cues, translate the FULL sentence
+  const translateTarget = getFullSourceSentence(sentence, video?.currentTime) || sentence;
+
   // 2. Instant Memory Cache (0 ms - previously pre-warmed via Google Translate)
-  if (sentenceCache.has(sentence)) {
-    textEl.textContent = sentenceCache.get(sentence);
+  if (sentenceCache.has(translateTarget)) {
+    textEl.textContent = sentenceCache.get(translateTarget);
     textEl.classList.remove('ydh-sub-loading');
     updateSubBarPosition(subBar, anchorRect, container);
     subBar.classList.add('ydh-sub-visible');
@@ -1349,7 +1500,7 @@ function showSubBar(sentence, anchorRect, isDual = false) {
   subBar.classList.add('ydh-sub-visible');
 
   // 4. Fallback to Google Translate / Gemini
-  getSentenceTranslation(sentence).then((tr) => {
+  getSentenceTranslation(translateTarget).then((tr) => {
     if (currentSubSentence === sentence && subBar) {
       textEl.textContent = tr || sentence;
       textEl.classList.remove('ydh-sub-loading');
