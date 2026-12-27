@@ -19,6 +19,8 @@
 
 const DEFAULT_EASE_FACTOR = 2.5
 const MIN_EASE_FACTOR = 1.3
+const MAX_EASE_FACTOR = 3.0
+const MAX_INTERVAL_DAYS = 365
 
 /** Map difficulty label to SM-2 quality score */
 const QUALITY_MAP = {
@@ -43,31 +45,39 @@ export function sm2Update(difficulty, repetitions = 0, easeFactor = DEFAULT_EASE
   const q = QUALITY_MAP[difficulty] ?? 1
   const now = new Date()
 
+  const safeReps = Math.max(0, Math.floor(Number(repetitions) || 0))
+  const safeEase = Math.min(MAX_EASE_FACTOR, Math.max(MIN_EASE_FACTOR, Number(easeFactor) || DEFAULT_EASE_FACTOR))
+  const safeInterval = Math.min(MAX_INTERVAL_DAYS, Math.max(1, Math.round(Number(intervalDays) || 1)))
+  const safeReviews = Math.max(0, Math.floor(Number(currentReviewCount) || 0))
+
   let newRepetitions
   let newInterval
   let newEaseFactor
 
   if (difficulty === 'mastered') {
     // Ezberlendi: Çok uzun aralık verilir, Anki due kuyruğuna bir daha düşmez
-    newInterval = 365
-    newRepetitions = (repetitions || 0) + 1
-    newEaseFactor = Math.min(3.0, (easeFactor || 2.5) + 0.2)
+    newInterval = MAX_INTERVAL_DAYS
+    newRepetitions = safeReps + 1
+    newEaseFactor = Math.min(MAX_EASE_FACTOR, safeEase + 0.2)
   } else if (q < 3) {
     // Failed — reset to beginning
     newRepetitions = 0
     newInterval = 1
-    newEaseFactor = Math.max(MIN_EASE_FACTOR, easeFactor + 0.1 - (5 - q) * (0.08 + (5 - q) * 0.02))
+    newEaseFactor = Math.max(MIN_EASE_FACTOR, safeEase + 0.1 - (5 - q) * (0.08 + (5 - q) * 0.02))
   } else {
-    // Success — advance
-    if (repetitions === 0) {
+    // Success — advance (capped at MAX_INTERVAL_DAYS to prevent PostgreSQL year >9999 overflow)
+    if (safeReps === 0) {
       newInterval = 1
-    } else if (repetitions === 1) {
+    } else if (safeReps === 1) {
       newInterval = 6
     } else {
-      newInterval = Math.round(intervalDays * easeFactor)
+      newInterval = Math.min(MAX_INTERVAL_DAYS, Math.max(1, Math.round(safeInterval * safeEase)))
     }
-    newRepetitions = repetitions + 1
-    newEaseFactor = Math.max(MIN_EASE_FACTOR, easeFactor + 0.1 - (5 - q) * (0.08 + (5 - q) * 0.02))
+    newRepetitions = safeReps + 1
+    newEaseFactor = Math.min(
+      MAX_EASE_FACTOR,
+      Math.max(MIN_EASE_FACTOR, safeEase + 0.1 - (5 - q) * (0.08 + (5 - q) * 0.02))
+    )
   }
 
   const next = new Date(now)
@@ -79,7 +89,7 @@ export function sm2Update(difficulty, repetitions = 0, easeFactor = DEFAULT_EASE
     ease_factor: parseFloat(newEaseFactor.toFixed(4)),
     interval_days: newInterval,
     next_review_at: next.toISOString(),
-    review_count: currentReviewCount + 1,
+    review_count: safeReviews + 1,
     last_reviewed_at: now.toISOString(),
   }
 }
