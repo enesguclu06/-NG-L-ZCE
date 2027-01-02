@@ -31,10 +31,10 @@ if (typeof chrome !== 'undefined' && chrome.storage?.local) {
 // ── Fullscreen & Container Helper ──────────────────────────────────────────
 function getAppRoot() {
   return document.fullscreenElement ||
-         document.webkitFullscreenElement ||
-         document.mozFullScreenElement ||
-         document.msFullscreenElement ||
-         document.body;
+    document.webkitFullscreenElement ||
+    document.mozFullScreenElement ||
+    document.msFullscreenElement ||
+    document.body;
 }
 
 // ── Helper: Detect if an element is a Player Control, Menu, or Settings UI ────
@@ -43,13 +43,13 @@ function isPlayerControlOrUI(el) {
 
   // 1. Never match our own tooltip, toast, subtitle bar, or nav dock
   if (el.id === 'ydh-tooltip' || el.closest?.('#ydh-tooltip') ||
-      el.id === 'ydh-notification-toast' ||
-      el.id === 'ydh-sub-translation-bar' ||
-      el.closest?.('#ydh-sub-translation-bar') ||
-      el.id === 'ydh-nav-controls' ||
-      el.closest?.('#ydh-nav-controls') ||
-      el.id === 'ydh-nav-expand-tab' ||
-      el.closest?.('#ydh-nav-expand-tab')) {
+    el.id === 'ydh-notification-toast' ||
+    el.id === 'ydh-sub-translation-bar' ||
+    el.closest?.('#ydh-sub-translation-bar') ||
+    el.id === 'ydh-nav-controls' ||
+    el.closest?.('#ydh-nav-controls') ||
+    el.id === 'ydh-nav-expand-tab' ||
+    el.closest?.('#ydh-nav-expand-tab')) {
     return false;
   }
 
@@ -290,8 +290,8 @@ function findWordInElementAt(el, x, y) {
           ) || el;
           const fullText = (container.innerText || container.textContent || '').replace(/\s+/g, ' ').trim();
           const sentence = extractSentenceAroundRange(range, cleanWord) ||
-                           extractSentenceFromText(fullText, cleanWord) ||
-                           (fullText.length >= 5 && fullText.length <= 350 ? fullText : null);
+            extractSentenceFromText(fullText, cleanWord) ||
+            (fullText.length >= 5 && fullText.length <= 350 ? fullText : null);
 
           return {
             word: cleanWord,
@@ -316,8 +316,8 @@ function findWordInElementAt(el, x, y) {
           ) || el;
           const fullText = (container.innerText || container.textContent || '').replace(/\s+/g, ' ').trim();
           const sentence = extractSentenceAroundRange(range, cleanWord) ||
-                           extractSentenceFromText(fullText, cleanWord) ||
-                           (fullText.length >= 5 && fullText.length <= 350 ? fullText : null);
+            extractSentenceFromText(fullText, cleanWord) ||
+            (fullText.length >= 5 && fullText.length <= 350 ? fullText : null);
           closestMatch = {
             word: cleanWord,
             sentence,
@@ -329,7 +329,7 @@ function findWordInElementAt(el, x, y) {
             }
           };
         }
-      } catch (err) {}
+      } catch (err) { }
     }
   }
 
@@ -370,6 +370,28 @@ function isElementOverVideo(el, video) {
   );
 }
 
+function getPrimaryVideo() {
+  const videos = document.querySelectorAll('video');
+  if (!videos || videos.length === 0) return null;
+  let best = null;
+  let bestScore = -1;
+  for (const v of videos) {
+    const r = v.getBoundingClientRect();
+    const area = Math.max(0, r.width) * Math.max(0, r.height);
+    let score = 0;
+    if (!v.paused) score += 1000000;
+    if (v.readyState >= 2) score += 100000;
+    if (v.videoWidth > 0) score += 50000;
+    if (v.currentTime > 0) score += 10000;
+    score += Math.min(9999, Math.round(area / 100));
+    if (score > bestScore) {
+      bestScore = score;
+      best = v;
+    }
+  }
+  return best || videos[0];
+}
+
 // ── Subtitle-Specific Word Extractor ────────────────────────────────────────
 function isElementVisible(el) {
   if (!el || !el.isConnected) return false;
@@ -387,6 +409,18 @@ function isElementVisible(el) {
 
     if (el.offsetParent === null && style.position !== 'fixed' && style.position !== 'sticky') {
       return false;
+    }
+
+    // CSS opacity is not inherited via getComputedStyle(child): check ancestors up to player root
+    let cur = el.parentElement;
+    let steps = 0;
+    while (cur && cur !== document.body && steps < 5) {
+      const pStyle = window.getComputedStyle(cur);
+      if (pStyle.display === 'none' || pStyle.visibility === 'hidden') return false;
+      const pOp = parseFloat(pStyle.opacity);
+      if (!isNaN(pOp) && pOp < 0.25) return false;
+      cur = cur.parentElement;
+      steps++;
     }
     return true;
   } catch {
@@ -408,7 +442,7 @@ function extractSubtitleWordAtPoint(x, y) {
     for (let i = 0; i < allCustom.length; i++) {
       if (allCustom[i].shadowRoot) searchRoots.push(allCustom[i].shadowRoot);
     }
-  } catch {}
+  } catch { }
 
   for (const root of searchRoots) {
     try {
@@ -422,7 +456,7 @@ function extractSubtitleWordAtPoint(x, y) {
           if (match) return { ...match, isSubtitle: true, video };
         }
       }
-    } catch {}
+    } catch { }
   }
 
   // Strategy 2: Penetrate transparent video overlay shields
@@ -529,7 +563,7 @@ try {
   sessionStorage.removeItem('ydh_sub_cache_v2');
   sessionStorage.removeItem('ydh_sub_cache_v3');
   sessionStorage.removeItem('ydh_sub_cache_v4');
-} catch {}
+} catch { }
 
 // Load persistent session cache for instant replay (0ms)
 try {
@@ -540,7 +574,7 @@ try {
       sentenceCache.set(k, v);
     }
   }
-} catch {}
+} catch { }
 
 function cacheAndPersist(trimmed, translation) {
   if (!trimmed || !translation) return;
@@ -552,7 +586,7 @@ function cacheAndPersist(trimmed, translation) {
   try {
     const obj = Object.fromEntries(Array.from(sentenceCache.entries()).slice(-300));
     sessionStorage.setItem('ydh_sub_cache_v5', JSON.stringify(obj));
-  } catch {}
+  } catch { }
 }
 
 function normalizeSubtitleIdioms(text) {
@@ -581,7 +615,7 @@ async function fastDirectFetch(trimmed) {
         if (Array.isArray(data[0]) && typeof data[0][0] === 'string' && data[0][0].trim()) return data[0][0].trim();
       }
     }
-  } catch {}
+  } catch { }
   return '';
 }
 
@@ -603,7 +637,7 @@ function getSentenceTranslation(sentence) {
         cacheAndPersist(trimmed, direct);
         return direct;
       }
-    } catch {}
+    } catch { }
 
     // 2. Fallback to background service worker via IPC (~100ms)
     return new Promise((resolve) => {
@@ -657,13 +691,13 @@ function findActiveSubtitleCue() {
         rect.top < window.innerHeight
       ) {
         const raw = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-        // Must contain at least 2 chars, letters, and not be timecode like "01:23"
-        if (raw.length >= 2 && /[a-zA-Z]/.test(raw) && !/^\d+:\d+/.test(raw)) {
+        // Must contain at least 2 chars, letters, not be timecode like "01:23", and not be pure stage sound cue
+        if (raw.length >= 2 && /[a-zA-Z]/.test(raw) && !/^\d+:\d+/.test(raw) && !/^(?:(?:\[[^\]]+\]|\([^)]+\)|♪+)\s*)+$/.test(raw)) {
           visibleCandidates.push({ el, text: raw, rect });
         }
       }
     }
-  } catch {}
+  } catch { }
 
   // Discard parent wrapper elements if a more specific child candidate is present
   const nonRedundant = [];
@@ -678,17 +712,16 @@ function findActiveSubtitleCue() {
     // Sort in visual reading order (top to bottom)
     nonRedundant.sort((a, b) => a.rect.top - b.rect.top);
 
-    // De-duplicate lines cleanly
+    // De-duplicate only true overlapping/duplicate elements (never drop distinct vertical subtitle lines)
     const uniqueLines = [];
     for (const item of nonRedundant) {
-      const covered = uniqueLines.some(u => u.text === item.text || u.text.includes(item.text));
-      if (!covered) {
-        const existingIdx = uniqueLines.findIndex(u => item.text.includes(u.text));
-        if (existingIdx !== -1) {
-          uniqueLines[existingIdx] = item;
-        } else {
-          uniqueLines.push(item);
-        }
+      const sameRectOrDup = uniqueLines.some(u => {
+        const yOverlap = Math.max(0, Math.min(u.rect.bottom, item.rect.bottom) - Math.max(u.rect.top, item.rect.top));
+        const minH = Math.max(1, Math.min(u.rect.height, item.rect.height));
+        return u.text === item.text || (yOverlap / minH > 0.5 && (u.text.includes(item.text) || item.text.includes(u.text)));
+      });
+      if (!sameRectOrDup) {
+        uniqueLines.push(item);
       }
     }
 
@@ -750,7 +783,7 @@ function findActiveSubtitleCue() {
         }
       }
     }
-  } catch {}
+  } catch { }
 
   return null;
 }
@@ -788,7 +821,7 @@ function pauseVideoForSubtitleHover(x, y) {
   if (video && !video.paused) {
     autoPausedByHover = true;
     pausedVideoRef = video;
-    try { video.pause(); } catch {}
+    try { video.pause(); } catch { }
 
     const onManualPlay = () => {
       autoPausedByHover = false;
@@ -803,7 +836,7 @@ function pauseVideoForSubtitleHover(x, y) {
       if (mp && typeof mp.pauseVideo === 'function') {
         mp.pauseVideo();
       }
-    } catch {}
+    } catch { }
   }
 }
 
@@ -827,9 +860,9 @@ function resumeVideoAfterSubtitleHover() {
     try {
       const p = v.play();
       if (p && typeof p.catch === 'function') {
-        p.catch(() => {});
+        p.catch(() => { });
       }
-    } catch {}
+    } catch { }
   }
 
   // YouTube specific
@@ -838,7 +871,7 @@ function resumeVideoAfterSubtitleHover() {
     if (mp && typeof mp.playVideo === 'function') {
       mp.playVideo();
     }
-  } catch {}
+  } catch { }
 }
 
 function hideSubBar() {
@@ -875,7 +908,7 @@ function toggleHoverSubtitleByKey() {
 
   if (!sentence && cues && cues.length > 0) {
     const cue = cues.find(c => (c.start - 0.25) <= now && now <= (c.end + 0.35)) ||
-                cues.filter(c => c.start <= now && (now - c.end) < 3.5).pop();
+      cues.filter(c => c.start <= now && (now - c.end) < 3.5).pop();
     if (cue) {
       sentence = cue.text;
     }
@@ -897,7 +930,7 @@ function toggleHoverSubtitleByKey() {
   if (!video.paused) {
     autoPausedByHover = true;
     pausedVideoRef = video;
-    try { video.pause(); } catch {}
+    try { video.pause(); } catch { }
 
     const onManualPlay = () => {
       wKeyHoverActive = false;
@@ -915,7 +948,7 @@ function toggleHoverSubtitleByKey() {
       if (mp && typeof mp.pauseVideo === 'function') {
         mp.pauseVideo();
       }
-    } catch {}
+    } catch { }
   } else {
     autoPausedByHover = true;
     pausedVideoRef = video;
@@ -1013,9 +1046,29 @@ function cleanAndMergeCues(rawCues) {
 // ── Lookahead Subtitle Cues & Official Turkish Tracks (0ms Zero-Latency Engine) ──
 let preloadedSourceCues = [];
 let officialTurkishCues = [];
+let hasFullEnTrack = false;
+let hasFullTrTrack = false;
+let lastNativeEnLen = 0;
+let lastNativeTrLen = 0;
 let lastObservedSubtitleLanguage = 'en';
 let lastPreWarmTime = -1;
 let lastNavKeyTime = 0;
+
+function mergeCueStreams(existing, incoming) {
+  if (!existing || existing.length === 0) return incoming;
+  if (!incoming || incoming.length === 0) return existing;
+  const combined = [...existing, ...incoming].sort((a, b) => a.start - b.start);
+  const deduped = [];
+  for (const c of combined) {
+    const last = deduped[deduped.length - 1];
+    if (last && Math.abs(last.start - c.start) <= 0.25 && last.text === c.text) {
+      last.end = Math.max(last.end, c.end);
+    } else {
+      deduped.push(c);
+    }
+  }
+  return cleanAndMergeCues(deduped);
+}
 
 // Receive intercepted subtitle tracks and navigation keys from interceptor.js (MAIN world)
 window.addEventListener('message', (event) => {
@@ -1023,24 +1076,46 @@ window.addEventListener('message', (event) => {
   if (event.data.action === 'cues_loaded') {
     const raw = event.data.cues || [];
     const cues = cleanAndMergeCues(raw);
-    if (cues && cues.length > 0) {
-      if (event.data.lang === 'tr') {
-        // Do not overwrite a full dialogue track with a tiny forced-narrative track
-        if (cues.length >= officialTurkishCues.length * 0.25 || cues.length >= 25) {
+    if (!cues || cues.length === 0) return;
+    const isForced = Boolean(event.data.isForced);
+    const span = cues[cues.length - 1].end - cues[0].start;
+    const looksFullTrack = !isForced && (cues.length >= 60 || span >= 120);
+
+    if (event.data.lang === 'tr') {
+      if (isForced && officialTurkishCues.length >= 15) return;
+      if (looksFullTrack) {
+        if (!hasFullTrTrack || cues.length >= officialTurkishCues.length * 0.6) {
           officialTurkishCues = cues;
+          hasFullTrTrack = true;
         }
-      } else {
-        if (cues.length >= preloadedSourceCues.length * 0.25 || cues.length >= 25) {
+      } else if (!hasFullTrTrack) {
+        // Chunked/segmented stream: accumulate across time segments instead of overwriting
+        officialTurkishCues = mergeCueStreams(officialTurkishCues, cues);
+      }
+    } else {
+      if (isForced && preloadedSourceCues.length >= 15) return;
+      if (looksFullTrack) {
+        if (!hasFullEnTrack || cues.length >= preloadedSourceCues.length * 0.6) {
           preloadedSourceCues = cues;
-          const v = document.querySelector('video');
+          hasFullEnTrack = true;
+          const v = getPrimaryVideo();
           preWarmUpcomingCues(v?.currentTime || 0);
         }
+      } else if (!hasFullEnTrack) {
+        preloadedSourceCues = mergeCueStreams(preloadedSourceCues, cues);
+        const v = getPrimaryVideo();
+        preWarmUpcomingCues(v?.currentTime || 0);
       }
     }
   } else if (event.data.action === 'nav_key') {
     handleNavKey(event.data.key);
   }
 });
+
+// Handshake: ask interceptor.js to replay any subtitle tracks fetched before document_idle
+try {
+  window.postMessage({ from: 'ydh_content', action: 'interceptor_ready' }, '*');
+} catch { }
 
 // Pre-warms upcoming cues ~60-90 seconds ahead so translations are already in memory (0ms)
 function preWarmUpcomingCues(currentTime) {
@@ -1072,7 +1147,7 @@ function preWarmCurrentOnScreenCue() {
   try {
     const cue = findActiveSubtitleCue();
     if (cue && cue.text) {
-      const v = document.querySelector('video');
+      const v = getPrimaryVideo();
       if (v) trackActiveCue(cue.text, v.currentTime);
       const rawText = cue.text.replace(/\s+/g, ' ').trim();
       const text = getFullSourceSentence(rawText, v?.currentTime) || rawText;
@@ -1083,7 +1158,7 @@ function preWarmCurrentOnScreenCue() {
         }
       }
     }
-  } catch {}
+  } catch { }
 }
 
 // ── Video / Episode Change Detector (Purges Stale Cues Only on Actual Episode Change) ──
@@ -1110,12 +1185,19 @@ function resetAllSubtitleData() {
   observedHistoryCues = [];
   preloadedSourceCues = [];
   officialTurkishCues = [];
+  hasFullEnTrack = false;
+  hasFullTrTrack = false;
+  lastNativeEnLen = 0;
+  lastNativeTrLen = 0;
   currentActiveCue = null;
   lastFinishedCue = null;
   currentSubSentence = '';
   lastPreWarmTime = -1;
   lastPreWarmedCueText = '';
   hideSubBar();
+  try {
+    window.postMessage({ from: 'ydh_content', action: 'reset_tracks' }, '*');
+  } catch { }
 }
 
 function checkVideoEpisodeChange(video) {
@@ -1156,10 +1238,10 @@ function tryLoadSubtitlesFromPerformanceResources() {
               }, '*');
             }
           })
-          .catch(() => {});
+          .catch(() => { });
       }
     }
-  } catch {}
+  } catch { }
 }
 
 window.addEventListener('popstate', () => {
@@ -1313,7 +1395,7 @@ function ydhIsContinuation(prev, next) {
   // Never merge two clauses that were explicitly split inside the exact same cue
   if (prev.lastCueIdx === next.cueIdx) return false;
   const gap = next.start - prev.end;
-  if (gap > 2.0 || gap < -4.0) return false;
+  if (gap > 2.8 || gap < -4.0) return false;
 
   const a = String(prev.lastText || '').trim();
   const b = String(next.text || '').trim();
@@ -1331,15 +1413,15 @@ function ydhIsContinuation(prev, next) {
   // Explicit continuation ellipsis at start of next ("Eski grubum..." + "...şehir merkezinde")
   if (YDH_ELLIPSIS_START_RE.test(b)) return true;
 
-  // Trailing ellipsis on prev ("Eski grubum bu gece...")
+  // Trailing ellipsis on prev ("Acardo'nun ... duyan..." + "birçok tanık var.")
   if (prevEndsEllipsis) {
     const bStripped = b.replace(/^["'“‘«(\[\s]+/, '');
-    if (/^\p{Ll}/u.test(bStripped) || gap <= 0.5) return true;
+    if (/^\p{Ll}/u.test(bStripped) || gap <= 1.0) return true;
     return false;
   }
 
   // Unfinished sentence (no terminal punctuation: "Elbiselere bakmak istedim ama" + "bana göstermek istemedi.")
-  if (gap <= 1.5) return true;
+  if (gap <= 1.6) return true;
 
   return false;
 }
@@ -1728,13 +1810,21 @@ function ydhFormatCueTurkish(trAtomsList, srcText) {
   const keepDashes = unique.length >= 2 && (dashCount >= 2 || srcHasDash);
 
   const out = [];
-  for (const a of unique) {
-    let t = a.text;
+  for (let i = 0; i < unique.length; i++) {
+    let t = unique[i].text;
     if (!keepDashes) {
       t = t.replace(/^[-–—]\s*/, '').trim();
-      // Ensure capitalized after stripping leading dash
-      const m = t.match(/^([\s"'“‘«(\[]*)(\p{Ll})/u);
-      if (m) t = m[1] + m[2].toLocaleUpperCase('tr-TR') + t.slice(m[0].length);
+      if (i === 0) {
+        const m = t.match(/^([\s"'“‘«(\[]*)(\p{Ll})/u);
+        if (m) t = m[1] + m[2].toLocaleUpperCase('tr-TR') + t.slice(m[0].length);
+      }
+    }
+    // Strip connecting "..." if DP joined two non-dash fragments
+    if (i < unique.length - 1 && !unique[i + 1].hasDash) {
+      t = t.replace(/\s*(\.{2,}|…)(\s*["'”’»)\]]*)\s*$/, '$2').trim();
+    }
+    if (i > 0 && !unique[i].hasDash) {
+      t = t.replace(YDH_ELLIPSIS_START_RE, '').trim();
     }
     if (t && !seenText.has(t)) {
       seenText.add(t);
@@ -1909,7 +1999,7 @@ function getSubtitleAlignment() {
 
 // Full English sentence (when the platform splits one sentence across several cues)
 function getFullSourceSentence(sentence, videoTime) {
-  const now = typeof videoTime === 'number' ? videoTime : (document.querySelector('video')?.currentTime || 0);
+  const now = typeof videoTime === 'number' ? videoTime : (getPrimaryVideo()?.currentTime || 0);
   const indices = ydhFindMatchingSourceCueIndices(preloadedSourceCues, sentence, now);
   if (indices.length === 0) return null;
   const { enAtoms } = getSubtitleAlignment();
@@ -1922,7 +2012,7 @@ function getFullSourceSentence(sentence, videoTime) {
 
 function getOfficialTurkishTranslation(sentence, videoTime) {
   if (!officialTurkishCues || officialTurkishCues.length === 0) return null;
-  const now = typeof videoTime === 'number' ? videoTime : (document.querySelector('video')?.currentTime || 0);
+  const now = typeof videoTime === 'number' ? videoTime : (getPrimaryVideo()?.currentTime || 0);
   const alignment = getSubtitleAlignment();
 
   // 1. Primary: Atomic sentence DP alignment with the English source track
@@ -1941,8 +2031,12 @@ function getOfficialTurkishTranslation(sentence, videoTime) {
     }
   }
 
-  // 2. Fallback (if source track hasn't arrived yet): query interpolated Turkish atomic sentences
-  const active = alignment.trAtoms.filter(a => a.start <= (now + 0.2) && (now - 0.2) <= a.end);
+  // 2. Fallback (when source track hasn't arrived yet): strict current-time lookup first so
+  // outgoing/upcoming cues don't bleed into the current screen, then slight slack if between cues.
+  let active = alignment.trAtoms.filter(a => a.start <= (now + 0.05) && (now - 0.05) <= a.end);
+  if (active.length === 0) {
+    active = alignment.trAtoms.filter(a => a.start <= (now + 0.2) && (now - 0.2) <= a.end);
+  }
   if (active.length > 0) {
     let filtered = active;
     if (active.length >= 2 && sentence) {
@@ -1959,6 +2053,11 @@ function getOfficialTurkishTranslation(sentence, videoTime) {
 }
 
 function syncAndPrewarmVideos() {
+  if (subObserverTarget && !subObserverTarget.isConnected) {
+    teardownSubtitleObserver();
+    setupSubtitleObserver();
+  }
+
   const videos = document.querySelectorAll('video');
   for (const v of videos) {
     checkVideoEpisodeChange(v);
@@ -2002,13 +2101,14 @@ function syncAndPrewarmVideos() {
         const label = (track.label || '').toLowerCase();
         const isTurkish = lang.startsWith('tr') || label.includes('türk') || label.includes('turk');
 
-        // Silently activate Turkish track in background so track.activeCues updates at 60fps
-        if (isTurkish && track.mode === 'disabled') {
+        // Silently activate track in background so cues populate
+        if (track.mode === 'disabled') {
           track.mode = 'hidden';
         }
 
-        // Read native Turkish track cues if available
-        if (isTurkish && track.cues && track.cues.length > 0 && officialTurkishCues.length === 0) {
+        // Incremental sync from native HTML5 textTracks ONLY if no full network track was intercepted
+        if (isTurkish && !hasFullTrTrack && track.cues && track.cues.length > 0 && track.cues.length !== lastNativeTrLen) {
+          lastNativeTrLen = track.cues.length;
           const res = [];
           for (let c = 0; c < track.cues.length; c++) {
             const cue = track.cues[c];
@@ -2023,9 +2123,20 @@ function syncAndPrewarmVideos() {
           }
         }
 
-        // Silently activate source track if disabled to load cues
-        if (!isTurkish && track.mode === 'disabled') {
-          track.mode = 'hidden';
+        if (!isTurkish && !hasFullEnTrack && track.cues && track.cues.length > 0 && track.cues.length !== lastNativeEnLen) {
+          lastNativeEnLen = track.cues.length;
+          const res = [];
+          for (let c = 0; c < track.cues.length; c++) {
+            const cue = track.cues[c];
+            res.push({
+              start: cue.startTime,
+              end: cue.endTime,
+              text: (cue.text || '').replace(/<[^>]+>/g, '').trim()
+            });
+          }
+          if (res.length > 0) {
+            preloadedSourceCues = cleanAndMergeCues(res);
+          }
         }
 
         // Pre-warm from track.cues if available
@@ -2059,12 +2170,21 @@ function showSubBar(sentence, anchorRect, isDual = false) {
   const textEl = subBar.querySelector('.ydh-sub-text');
   const container = getAppRoot();
 
-  const video = document.querySelector('video');
+  const video = getPrimaryVideo();
   const officialTr = getOfficialTurkishTranslation(sentence, video?.currentTime);
 
-  // If already displaying this exact sentence, verify position and check if official translation became available
+  // If already displaying this exact sentence, only skip update when state is genuinely current!
+  // Never freeze stale official text when officialTr changes or turns null.
   if (currentSubSentence === sentence && subBar.classList.contains('ydh-sub-visible')) {
-    if (!officialTr || textEl.textContent === officialTr) {
+    if (officialTr && textEl.dataset.ydhSource === 'official' && textEl.textContent === officialTr) {
+      updateSubBarPosition(subBar, anchorRect, container);
+      return;
+    }
+    if (!officialTr && textEl.dataset.ydhSource === 'machine' && !textEl.classList.contains('ydh-sub-loading')) {
+      updateSubBarPosition(subBar, anchorRect, container);
+      return;
+    }
+    if (!officialTr && textEl.dataset.ydhSource === 'loading') {
       updateSubBarPosition(subBar, anchorRect, container);
       return;
     }
@@ -2074,6 +2194,7 @@ function showSubBar(sentence, anchorRect, isDual = false) {
 
   // 1. Prime Video / Platform's Official Turkish Track FIRST (Instant 0ms cinema translation!)
   if (officialTr) {
+    textEl.dataset.ydhSource = 'official';
     textEl.textContent = officialTr;
     textEl.classList.remove('ydh-sub-loading');
     updateSubBarPosition(subBar, anchorRect, container);
@@ -2086,6 +2207,7 @@ function showSubBar(sentence, anchorRect, isDual = false) {
 
   // 2. Instant Memory Cache (0 ms - previously pre-warmed via Google Translate)
   if (sentenceCache.has(translateTarget)) {
+    textEl.dataset.ydhSource = 'machine';
     textEl.textContent = sentenceCache.get(translateTarget);
     textEl.classList.remove('ydh-sub-loading');
     updateSubBarPosition(subBar, anchorRect, container);
@@ -2094,6 +2216,7 @@ function showSubBar(sentence, anchorRect, isDual = false) {
   }
 
   // 3. Immediate zero-latency visual feedback so bar appears instantly
+  textEl.dataset.ydhSource = 'loading';
   textEl.textContent = '...';
   textEl.classList.add('ydh-sub-loading');
   updateSubBarPosition(subBar, anchorRect, container);
@@ -2102,6 +2225,7 @@ function showSubBar(sentence, anchorRect, isDual = false) {
   // 4. Fallback to Google Translate / Gemini
   getSentenceTranslation(translateTarget).then((tr) => {
     if (currentSubSentence === sentence && subBar) {
+      textEl.dataset.ydhSource = 'machine';
       textEl.textContent = tr || sentence;
       textEl.classList.remove('ydh-sub-loading');
       updateSubBarPosition(subBar, anchorRect, container);
@@ -2184,7 +2308,7 @@ function loadUserVocabFromStorage() {
         highlightVocabInActiveSubtitles();
       }
     });
-  } catch {}
+  } catch { }
 }
 
 if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
@@ -2233,7 +2357,7 @@ function clearAllVocabHighlights() {
     highlightMedium?.clear();
     highlightHard?.clear();
     highlightUnrated?.clear();
-  } catch {}
+  } catch { }
 }
 
 function updateHighlightSet(hlSet, newRanges) {
@@ -2243,7 +2367,7 @@ function updateHighlightSet(hlSet, newRanges) {
     for (const r of newRanges) {
       hlSet.add(r);
     }
-  } catch {}
+  } catch { }
 }
 
 function cleanupLegacyVocabSpans(root = document) {
@@ -2257,7 +2381,7 @@ function cleanupLegacyVocabSpans(root = document) {
         parent.normalize();
       }
     }
-  } catch {}
+  } catch { }
 }
 
 function findVocabMatchesInText(text) {
@@ -2383,7 +2507,7 @@ function highlightVocabInActiveSubtitles() {
           } else {
             unratedRanges.push(r);
           }
-        } catch {}
+        } catch { }
       }
     }
   }
@@ -2447,9 +2571,9 @@ function updateVocabHoverAt(x, y) {
 
   const diff = entry.difficulty || 'unrated';
   const diffLabel = diff === 'mastered' ? '🎓 Ezberlendi' :
-                    diff === 'easy' ? '🟢 Kolay' :
-                    diff === 'medium' ? '🟡 Orta' :
-                    diff === 'hard' ? '🔴 Zor' : '🔵 Yeni';
+    diff === 'easy' ? '🟢 Kolay' :
+      diff === 'medium' ? '🟡 Orta' :
+        diff === 'hard' ? '🔴 Zor' : '🔵 Yeni';
 
   const tipText = `${entry.word}: ${entry.translation || 'Çeviri yok'} [${diffLabel}]`;
   const tip = getVocabHoverTip();
@@ -2468,19 +2592,15 @@ function updateVocabHoverAt(x, y) {
 
 // ── Real-time MutationObserver (0ms Instant Subtitle Detection) ─────────────
 let subObserver = null;
+let subObserverTarget = null;
 
 function setupSubtitleObserver() {
-  if (subObserver) return;
+  if (subObserver && subObserverTarget && subObserverTarget.isConnected) return;
+  if (subObserver) teardownSubtitleObserver();
 
-  const target = document.querySelector(`
-    .atvwebplayersdk-captions-overlay,
-    .atvwebplayersdk-captions-text,
-    .ytp-caption-window-bottom,
-    .caption-window,
-    .player-timedtext,
-    #movie_player,
-    .webPlayerUIContainer
-  `) || document.body;
+  const target = document.body || document.documentElement;
+  if (!target) return;
+  subObserverTarget = target;
 
   try {
     subObserver = new MutationObserver(() => {
@@ -2497,14 +2617,15 @@ function setupSubtitleObserver() {
       subtree: true,
       characterData: true
     });
-  } catch {}
+  } catch { }
 }
 
 function teardownSubtitleObserver() {
   if (subObserver) {
-    try { subObserver.disconnect(); } catch {}
+    try { subObserver.disconnect(); } catch { }
     subObserver = null;
   }
+  subObserverTarget = null;
 }
 
 function handleSubtitleModeChange() {
@@ -2515,6 +2636,8 @@ function handleSubtitleModeChange() {
 
   if (activeSubtitleMode === 'dual') {
     resumeVideoAfterSubtitleHover();
+    try { window.postMessage({ from: 'ydh_content', action: 'interceptor_ready' }, '*'); } catch { }
+    tryLoadSubtitlesFromPerformanceResources();
     setupSubtitleObserver();
     syncAndPrewarmVideos();
     scanAndShowDualSubtitle();
@@ -2523,6 +2646,8 @@ function handleSubtitleModeChange() {
       syncAndPrewarmVideos();
     }, 40);
   } else if (activeSubtitleMode === 'hover') {
+    try { window.postMessage({ from: 'ydh_content', action: 'interceptor_ready' }, '*'); } catch { }
+    tryLoadSubtitlesFromPerformanceResources();
     setupSubtitleObserver();
     syncAndPrewarmVideos();
     preWarmCurrentOnScreenCue();
@@ -2558,7 +2683,7 @@ function scanAndShowDualSubtitle() {
   try {
     const sub = findActiveSubtitleCue();
     if (sub && sub.text) {
-      const v = document.querySelector('video');
+      const v = getPrimaryVideo();
       if (v) recordObservedCue(sub.text, v.currentTime);
       showSubBar(sub.text, sub.rect, true);
     } else {
@@ -2689,12 +2814,12 @@ function triggerWordCard(clientX, clientY) {
   // Durdursun: pause video if playing, keep paused if already paused
   const video = data.video || findAssociatedVideo(clientX, clientY);
   if (video) {
-    try { video.pause(); } catch {}
+    try { video.pause(); } catch { }
 
     // Lock video in paused state while card is open so it NEVER resumes accidentally
     const keepPaused = () => {
       if (tooltip && tooltip.classList.contains('ydh-visible')) {
-        try { video.pause(); } catch {}
+        try { video.pause(); } catch { }
       } else {
         video.removeEventListener('play', keepPaused);
       }
@@ -2708,7 +2833,7 @@ function triggerWordCard(clientX, clientY) {
     if (mp && typeof mp.pauseVideo === 'function') {
       mp.pauseVideo();
     }
-  } catch {}
+  } catch { }
 
   const rect = data.rect || { top: clientY - 15, left: clientX - 20, width: 40, height: 30 };
   showTooltip(data.word, rect, data.sentence);
@@ -2798,10 +2923,10 @@ window.addEventListener('click', (e) => {
 
         const video = findAssociatedVideo(e.clientX, e.clientY) || document.querySelector('video');
         if (video) {
-          try { video.pause(); } catch {}
+          try { video.pause(); } catch { }
           const keepPaused = () => {
             if (tooltip && tooltip.classList.contains('ydh-visible')) {
-              try { video.pause(); } catch {}
+              try { video.pause(); } catch { }
             } else {
               video.removeEventListener('play', keepPaused);
             }
@@ -2811,7 +2936,7 @@ window.addEventListener('click', (e) => {
         try {
           const mp = document.getElementById('movie_player');
           if (mp && typeof mp.pauseVideo === 'function') mp.pauseVideo();
-        } catch {}
+        } catch { }
 
         hideVocabHoverTip();
         showTooltip(subWord.word, subWord.rect, subWord.sentence);
@@ -2829,10 +2954,10 @@ window.addEventListener('click', (e) => {
 
     const video = findAssociatedVideo(e.clientX, e.clientY) || document.querySelector('video');
     if (video) {
-      try { video.pause(); } catch {}
+      try { video.pause(); } catch { }
       const keepPaused = () => {
         if (tooltip && tooltip.classList.contains('ydh-visible')) {
-          try { video.pause(); } catch {}
+          try { video.pause(); } catch { }
         } else {
           video.removeEventListener('play', keepPaused);
         }
@@ -2842,7 +2967,7 @@ window.addEventListener('click', (e) => {
     try {
       const mp = document.getElementById('movie_player');
       if (mp && typeof mp.pauseVideo === 'function') mp.pauseVideo();
-    } catch {}
+    } catch { }
 
     const word = vocabSpan.dataset.word || vocabSpan.textContent.trim();
     const rect = vocabSpan.getBoundingClientRect();
@@ -2996,12 +3121,12 @@ function seekVideoToTime(video, targetSeconds) {
     if (mp && typeof mp.seekTo === 'function') {
       mp.seekTo(clamped, true);
     }
-  } catch {}
+  } catch { }
 
   // 2. Standard HTML5 seek
   try {
     video.currentTime = clamped;
-  } catch {}
+  } catch { }
 }
 
 function showNavToast(message) {
@@ -3039,7 +3164,7 @@ function closePrimeVideoAudioPanel() {
       const closeBtn = dialog.querySelector('button[aria-label*="close" i], button[aria-label*="kapat" i], .close-button');
       if (closeBtn) closeBtn.click();
     });
-  } catch {}
+  } catch { }
 }
 
 function isInputActive(target) {
@@ -3318,7 +3443,7 @@ function ensureNavControls() {
             if (typeof chrome !== 'undefined' && chrome.storage?.local) {
               chrome.storage.local.set({ subtitle_mode: mode });
             }
-          } catch {}
+          } catch { }
           handleSubtitleModeChange();
           updateNavMenuState();
           menu.classList.remove('ydh-menu-open');
@@ -3519,9 +3644,9 @@ function showTooltip(word, rect, contextSentence = null) {
   if (isKnown) {
     const diff = knownEntry.difficulty || 'unrated';
     const diffLabel = diff === 'mastered' ? '🎓 Ezberlendi' :
-                      diff === 'easy' ? '🟢 Kolay' :
-                      diff === 'medium' ? '🟡 Orta' :
-                      diff === 'hard' ? '🔴 Zor' : '🔵 Yeni';
+      diff === 'easy' ? '🟢 Kolay' :
+        diff === 'medium' ? '🟡 Orta' :
+          diff === 'hard' ? '🔴 Zor' : '🔵 Yeni';
 
     tooltip.innerHTML = `
       <div class="ydh-word-header">
@@ -3537,10 +3662,10 @@ function showTooltip(word, rect, contextSentence = null) {
           <span class="ydh-diff-feedback" style="font-size:10px;font-weight:bold;color:#4ade80;"></span>
         </div>
         <div class="ydh-diff-buttons" style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;">
-          <button type="button" class="ydh-diff-rate-btn ${diff==='hard'?'active':''}" data-rate="hard" title="Zor (1 gün)">🔴 Zor</button>
-          <button type="button" class="ydh-diff-rate-btn ${diff==='medium'?'active':''}" data-rate="medium" title="Orta (3 gün)">🟡 Orta</button>
-          <button type="button" class="ydh-diff-rate-btn ${diff==='easy'?'active':''}" data-rate="easy" title="Kolay (10 gün)">🟢 Kolay</button>
-          <button type="button" class="ydh-diff-rate-btn ${diff==='mastered'?'active':''}" data-rate="mastered" title="Ezberledim (Çok Kolay)">🎓 Ezberledim</button>
+          <button type="button" class="ydh-diff-rate-btn ${diff === 'hard' ? 'active' : ''}" data-rate="hard" title="Zor (1 gün)">🔴 Zor</button>
+          <button type="button" class="ydh-diff-rate-btn ${diff === 'medium' ? 'active' : ''}" data-rate="medium" title="Orta (3 gün)">🟡 Orta</button>
+          <button type="button" class="ydh-diff-rate-btn ${diff === 'easy' ? 'active' : ''}" data-rate="easy" title="Kolay (10 gün)">🟢 Kolay</button>
+          <button type="button" class="ydh-diff-rate-btn ${diff === 'mastered' ? 'active' : ''}" data-rate="mastered" title="Ezberledim (Çok Kolay)">🎓 Ezberledim</button>
         </div>
       </div>
     `;
@@ -3572,9 +3697,9 @@ function showTooltip(word, rect, contextSentence = null) {
             knownEntry.difficulty = newRate;
             userVocabMap.set(cleanWord, knownEntry);
             const newLabel = newRate === 'mastered' ? '🎓 Ezberlendi' :
-                             newRate === 'easy' ? '🟢 Kolay' :
-                             newRate === 'medium' ? '🟡 Orta' :
-                             newRate === 'hard' ? '🔴 Zor' : '🔵 Yeni';
+              newRate === 'easy' ? '🟢 Kolay' :
+                newRate === 'medium' ? '🟡 Orta' :
+                  newRate === 'hard' ? '🔴 Zor' : '🔵 Yeni';
             if (badgeEl) {
               badgeEl.className = `ydh-diff-badge ydh-badge-${newRate}`;
               badgeEl.textContent = newLabel;

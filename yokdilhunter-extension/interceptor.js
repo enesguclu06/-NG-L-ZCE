@@ -3,52 +3,54 @@
  * Intercepts network requests (fetch / XHR) for subtitle files (WebVTT, TTML/DFXP, YouTube timedtext)
  * so that all dialogue cues can be pre-warmed & translated ahead of time (0ms latency).
  */
-(function() {
+(function () {
   if (window.__ydh_interceptor_loaded) return;
   window.__ydh_interceptor_loaded = true;
 
   // Safe DOM mutation protective shim for React / third-party video players
   try {
     const origRemoveChild = Node.prototype.removeChild;
-    Node.prototype.removeChild = function(child) {
+    Node.prototype.removeChild = function (child) {
       if (child && child.parentNode !== this) {
         return child;
       }
       return origRemoveChild.apply(this, arguments);
     };
     const origInsertBefore = Node.prototype.insertBefore;
-    Node.prototype.insertBefore = function(newNode, referenceNode) {
+    Node.prototype.insertBefore = function (newNode, referenceNode) {
       if (referenceNode && referenceNode.parentNode !== this) {
         return this.appendChild(newNode);
       }
       return origInsertBefore.apply(this, arguments);
     };
-  } catch (e) {}
+  } catch (e) { }
 
   const origFetch = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
 
-  function parseTimeSeconds(timeStr) {
+  function parseTimeSeconds(timeStr, timingMeta = null) {
     if (!timeStr) return 0;
     const str = String(timeStr).trim();
-    if (str.endsWith('ms')) {
+    const lower = str.toLowerCase();
+    if (lower.endsWith('ms')) {
       const num = parseFloat(str);
       return isNaN(num) ? 0 : num / 1000;
     }
-    if (str.endsWith('s')) {
+    if (lower.endsWith('s')) {
       const num = parseFloat(str);
       return isNaN(num) ? 0 : num;
     }
-    if (str.endsWith('m')) {
+    if (lower.endsWith('m')) {
       const num = parseFloat(str);
       return isNaN(num) ? 0 : num * 60;
     }
-    if (str.endsWith('h')) {
+    if (lower.endsWith('h')) {
       const num = parseFloat(str);
       return isNaN(num) ? 0 : num * 3600;
     }
-    if (str.endsWith('t')) {
+    if (lower.endsWith('t')) {
       const num = parseFloat(str);
-      return isNaN(num) ? 0 : num / 10000000;
+      const tickRate = timingMeta?.tickRate || 10000000;
+      return isNaN(num) ? 0 : num / tickRate;
     }
 
     // Format: HH:MM:SS:FF or HH:MM:SS;FF or HH:MM:SS.mmm or MM:SS.mmm
@@ -58,7 +60,8 @@
       const m = parseFloat(parts[1]) || 0;
       const s = parseFloat(parts[2]) || 0;
       const f = parseFloat(parts[3]) || 0;
-      return h * 3600 + m * 60 + s + (f / 25);
+      const fps = timingMeta?.fps || 25;
+      return h * 3600 + m * 60 + s + (f / fps);
     } else if (parts.length === 3) {
       const h = parseFloat(parts[0]) || 0;
       const m = parseFloat(parts[1]) || 0;
@@ -115,9 +118,44 @@
     return cues;
   }
 
-  function parseTTML(text) {
+  function parseTTML(rawXml) {
     const cues = [];
-    if (!text || typeof text !== 'string') return cues;
+    if (!rawXml || typeof rawXml !== 'string') return cues;
+
+    const text = rawXml.replace(/<!--[\s\S]*?-->/g, '');
+    const head = text.slice(0, 2000);
+    const tickMatch = head.match(/\btickRate=["'](\d+)["']/i);
+    const frameMatch = head.match(/\bframeRate=["'](\d+(?:\.\d+)?)["']/i);
+    const multMatch = head.match(/\bframeRateMultiplier=["'](\d+)\s+(\d+)["']/i);
+    let fps = frameMatch ? parseFloat(frameMatch[1]) : 25;
+    if (multMatch) {
+      const num = parseFloat(multMatch[1]) || 1;
+      const den = parseFloat(multMatch[2]) || 1;
+      if (den > 0) fps = fps * (num / den);
+    }
+    const timingMeta = {
+      tickRate: tickMatch ? (parseFloat(tickMatch[1]) || 10000000) : 10000000,
+      fps: fps || 25,
+    };
+
+    const spanRegex = /<(?:[a-zA-Z0-9]+:)?span\b([^>]*)>([\s\S]*?)<\/(?:[a-zA-Z0-9]+:)?span>/gi;
+    const extractTimedSpans = (html) => {
+      const found = [];
+      spanRegex.lastIndex = 0;
+      let sm;
+      while ((sm = spanRegex.exec(html)) !== null) {
+        const sAttrs = sm[1];
+        const bMatch = sAttrs.match(/\bbegin=["']([^"']+)["']/i);
+        if (!bMatch) continue;
+        const eMatch = sAttrs.match(/\bend=["']([^"']+)["']/i);
+        const dMatch = sAttrs.match(/\bdur=["']([^"']+)["']/i);
+        const sStart = parseTimeSeconds(bMatch[1], timingMeta);
+        const sEnd = eMatch ? parseTimeSeconds(eMatch[1], timingMeta) : (dMatch ? sStart + parseTimeSeconds(dMatch[1], timingMeta) : sStart + 3.5);
+        const sText = cleanSubtitleText(sm[2]);
+        if (sText && sText.length >= 2) found.push({ start: sStart, end: sEnd, text: sText });
+      }
+      return found;
+    };
 
     // Match <p ...>Text</p> or <tt:p ...>Text</tt:p>
     const pRegex = /<(?:[a-zA-Z0-9]+:)?p\b([^>]*)>([\s\S]*?)<\/(?:[a-zA-Z0-9]+:)?p>/gi;
@@ -127,39 +165,26 @@
       const rawText = match[2];
 
       const beginMatch = attrs.match(/\bbegin=["']([^"']+)["']/i);
-      if (!beginMatch) continue;
+      if (!beginMatch) {
+        const innerSpans = extractTimedSpans(rawText);
+        for (const sp of innerSpans) cues.push(sp);
+        continue;
+      }
 
       const endMatch = attrs.match(/\bend=["']([^"']+)["']/i);
       const durMatch = attrs.match(/\bdur=["']([^"']+)["']/i);
 
-      const start = parseTimeSeconds(beginMatch[1]);
-      let end = endMatch ? parseTimeSeconds(endMatch[1]) : (durMatch ? start + parseTimeSeconds(durMatch[1]) : start + 3.5);
+      const start = parseTimeSeconds(beginMatch[1], timingMeta);
+      let end = endMatch ? parseTimeSeconds(endMatch[1], timingMeta) : (durMatch ? start + parseTimeSeconds(durMatch[1], timingMeta) : start + 3.5);
       const cueText = cleanSubtitleText(rawText);
       if (cueText && cueText.length >= 2) {
         cues.push({ start, end, text: cueText });
       }
     }
 
-    // Some TTML files embed timed spans inside paragraphs
+    // Fallback if TTML has timed spans outside <p>
     if (cues.length === 0) {
-      const spanRegex = /<(?:[a-zA-Z0-9]+:)?span\b([^>]*)>([\s\S]*?)<\/(?:[a-zA-Z0-9]+:)?span>/gi;
-      while ((match = spanRegex.exec(text)) !== null) {
-        const attrs = match[1];
-        const rawText = match[2];
-
-        const beginMatch = attrs.match(/\bbegin=["']([^"']+)["']/i);
-        if (!beginMatch) continue;
-
-        const endMatch = attrs.match(/\bend=["']([^"']+)["']/i);
-        const durMatch = attrs.match(/\bdur=["']([^"']+)["']/i);
-
-        const start = parseTimeSeconds(beginMatch[1]);
-        let end = endMatch ? parseTimeSeconds(endMatch[1]) : (durMatch ? start + parseTimeSeconds(durMatch[1]) : start + 3.5);
-        const cueText = cleanSubtitleText(rawText);
-        if (cueText && cueText.length >= 2) {
-          cues.push({ start, end, text: cueText });
-        }
-      }
+      cues.push(...extractTimedSpans(text));
     }
 
     return cues;
@@ -199,20 +224,25 @@
 
   function detectLanguage(url, text) {
     const urlLower = (url || '').toLowerCase();
-    // Strict URL-based Turkish detection (must be explicit language parameter or specific filename)
+    // Explicit Turkish URL detection
     if (
       urlLower.includes('lang=tr') ||
       urlLower.includes('language=tr') ||
       urlLower.includes('language=turkish') ||
       urlLower.includes('language=tur') ||
       urlLower.includes('srclang=tr') ||
-      urlLower.includes('.tur.vtt') ||
-      urlLower.includes('_tur.vtt') ||
-      urlLower.includes('-tur.vtt') ||
-      urlLower.includes('_tr.vtt') ||
-      urlLower.includes('-tr.vtt')
+      /[._-]tur?(?:_[a-z]{2})?\.(?:vtt|ttml|dfxp|dfxp2|srt)\b/.test(urlLower)
     ) {
       return 'tr';
+    }
+    // Explicit English URL detection (avoid misclassifying English tracks containing loanwords like naïve/façade)
+    if (
+      urlLower.includes('lang=en') ||
+      urlLower.includes('language=en') ||
+      urlLower.includes('srclang=en') ||
+      /[._-]eng?(?:_[a-z]{2})?\.(?:vtt|ttml|dfxp|dfxp2|srt)\b/.test(urlLower)
+    ) {
+      return 'en';
     }
     // Content-based language detection (TTML/VTT root header only)
     if (text && typeof text === 'string') {
@@ -231,17 +261,47 @@
       ) {
         return 'tr';
       }
-      // Content text detection: Turkish-specific characters that never appear in English subtitles
-      if (/[çğıöşüÇĞİÖŞÜ]/.test(text.slice(0, 8000))) {
+      if (
+        head.includes('xml:lang="en') ||
+        head.includes("xml:lang='en") ||
+        head.includes('lang="en') ||
+        head.includes("lang='en") ||
+        head.includes('language: en')
+      ) {
+        return 'en';
+      }
+      // Fallback: count Turkish-specific letters across the sample (multiple hits exclude single French/German loanwords)
+      const trHits = (text.slice(0, 12000).match(/[çğıöşüÇĞİÖŞÜ]/g) || []).length;
+      if (trHits >= 4) {
         return 'tr';
       }
     }
-    // Default to source English track so cues are always available for pre-warming and A/D navigation
     return 'en';
   }
 
-  function processSubtitlePayload(url, rawContent, hintLang = null) {
-    if (!rawContent) return;
+  // Buffer captured subtitle tracks so content.js (document_idle) NEVER misses early document_start loads
+  const bufferedTracks = new Map();
+
+  function emitCuesLoaded(lang, url, cues, isForced = false) {
+    const payload = {
+      from: 'ydh_interceptor',
+      action: 'cues_loaded',
+      lang,
+      url: url || '',
+      isForced: Boolean(isForced),
+      cues
+    };
+    const key = `${lang}|${url || ''}`;
+    if (bufferedTracks.size > 40) {
+      const firstKey = bufferedTracks.keys().next().value;
+      bufferedTracks.delete(firstKey);
+    }
+    bufferedTracks.set(key, payload);
+    window.postMessage(payload, '*');
+  }
+
+  function processSubtitlePayload(url, rawContent, hintLang = null, isForced = false) {
+    if (!rawContent) return false;
     try {
       let cues = [];
       const isString = typeof rawContent === 'string';
@@ -256,27 +316,23 @@
         try {
           const parsed = JSON.parse(rawContent);
           cues = parseYouTubeJson(parsed);
-        } catch {}
+        } catch { }
       } else if (typeof rawContent === 'object' && Array.isArray(rawContent.events)) {
         cues = parseYouTubeJson(rawContent);
       }
 
       if (cues && cues.length > 0) {
         const lang = hintLang || detectLanguage(url, isString ? rawContent : '');
+        const forcedFlag = isForced || /forced/i.test(url || '');
         // Sort cues chronologically
         cues.sort((a, b) => a.start - b.start);
-
-        window.postMessage({
-          from: 'ydh_interceptor',
-          action: 'cues_loaded',
-          lang: lang,
-          url: url,
-          cues: cues
-        }, '*');
+        emitCuesLoaded(lang, url, cues, forcedFlag);
+        return true;
       }
     } catch (e) {
       // Non-fatal
     }
+    return false;
   }
 
   let lastFetchedTrSubtitleUrl = '';
@@ -287,7 +343,7 @@
     const candidates = [];
 
     function walk(o, depth, parentKey) {
-      if (!o || depth > 7) return;
+      if (!o || depth > 8) return;
       if (Array.isArray(o)) {
         for (const item of o) {
           if (item && typeof item === 'object') {
@@ -297,7 +353,9 @@
               const metaStr = `${parentKey || ''} ${item.trackType || ''} ${item.type || ''} ${item.subtype || ''} ${item.trackId || ''} ${item.displayName || ''} ${u}`;
               const isForced = Boolean(item.isForced || item.forced || item.isForcedNarrative || /forced/i.test(metaStr));
               const isSdh = Boolean(item.isSdh || /\bsdh\b|\[cc\]|closed.?caption/i.test(metaStr));
-              candidates.push({ url: u, lang: String(l || ''), isForced, isSdh });
+              const isDescriptive = Boolean(/\bdescriptive\b|audio.?desc|sesli.?betim/i.test(metaStr));
+              const isTtmlOrVtt = /\.(dfxp2?|ttml2?|vtt)\b|format=(ttml|vtt|dfxp)/i.test(u);
+              candidates.push({ url: u, lang: String(l || ''), isForced, isSdh, isDescriptive, isTtmlOrVtt });
             }
           }
           walk(item, depth + 1, parentKey);
@@ -309,52 +367,50 @@
       }
     }
 
-    try { walk(obj, 0, ''); } catch {}
+    try { walk(obj, 0, ''); } catch { }
     if (candidates.length === 0) return;
 
-    // Prefer full dialogue tracks over forced-narrative tracks
-    candidates.sort((a, b) => Number(a.isForced) - Number(b.isForced));
+    const scoreCandidate = (c) =>
+      Number(c.isForced) * 100 +
+      Number(c.isDescriptive) * 20 +
+      Number(c.isSdh) * 5 +
+      Number(!c.isTtmlOrVtt);
 
-    const fetchTrack = (cand, hintLang) => {
-      let fullUrl = cand.url;
-      if (fullUrl.startsWith('/')) {
-        try { fullUrl = new URL(fullUrl, window.location.origin).href; } catch {}
-      }
-      if (hintLang === 'tr') {
-        if (fullUrl === lastFetchedTrSubtitleUrl) return;
-        lastFetchedTrSubtitleUrl = fullUrl;
-      } else {
-        if (fullUrl === lastFetchedEnSubtitleUrl) return;
-        lastFetchedEnSubtitleUrl = fullUrl;
-      }
+    candidates.sort((a, b) => scoreCandidate(a) - scoreCandidate(b));
+
+    const fetchWithFallback = async (list, hintLang) => {
       const fetchFn = origFetch || fetch;
-      fetchFn(fullUrl)
-        .then(r => r.text())
-        .then(text => {
-          if (text && text.length > 50) {
-            processSubtitlePayload(fullUrl, text, hintLang);
+      for (const cand of list) {
+        let fullUrl = cand.url;
+        if (fullUrl.startsWith('/')) {
+          try { fullUrl = new URL(fullUrl, window.location.origin).href; } catch { }
+        }
+        const already = hintLang === 'tr' ? lastFetchedTrSubtitleUrl : lastFetchedEnSubtitleUrl;
+        if (fullUrl === already) return;
+        try {
+          const r = await fetchFn(fullUrl);
+          if (!r || r.ok === false) continue;
+          const text = await r.text();
+          if (text && text.length > 50 && processSubtitlePayload(fullUrl, text, hintLang, cand.isForced)) {
+            if (hintLang === 'tr') lastFetchedTrSubtitleUrl = fullUrl;
+            else lastFetchedEnSubtitleUrl = fullUrl;
+            return;
           }
-        })
-        .catch(() => {});
+        } catch { }
+      }
     };
 
-    const trCand = candidates.find(c => {
+    const trCands = candidates.filter(c => {
       const l = c.lang.toLowerCase();
-      return /^(tr|tur)([-_]|$)/.test(l) || l.includes('turk') || l.includes('türk');
+      return !c.isForced && (/^(tr|tur)([-_]|$)/.test(l) || l.includes('turk') || l.includes('türk'));
     });
-    if (trCand) fetchTrack(trCand, 'tr');
+    if (trCands.length > 0) fetchWithFallback(trCands, 'tr');
 
-    // Also preload the English source track from manifest so alignment works even when
-    // Prime Video's player fetches active subtitles inside a Web Worker!
     const enCands = candidates.filter(c => {
       const l = c.lang.toLowerCase();
-      return /^(en|eng)([-_]|$)/.test(l) || l.includes('english') || l.includes('ingilizce');
+      return !c.isForced && (/^(en|eng)([-_]|$)/.test(l) || l.includes('english') || l.includes('ingilizce'));
     });
-    if (enCands.length > 0) {
-      // Prefer clean non-forced dialogue track if available, otherwise non-forced SDH
-      const bestEn = enCands.find(c => !c.isForced && !c.isSdh) || enCands[0];
-      fetchTrack(bestEn, 'en');
-    }
+    if (enCands.length > 0) fetchWithFallback(enCands, 'en');
   }
 
   function isManifestUrl(url) {
@@ -365,8 +421,8 @@
       u.includes('playbackresources') ||
       u.includes('/playback/manifest') ||
       u.includes('licenseandplaybackmetadata') ||
-      (u.includes('primevideo.com') && (u.includes('playback') || u.includes('metadata'))) ||
-      (u.includes('amazon.com') && (u.includes('playback') || u.includes('metadata')))
+      (u.includes('primevideo.') && (u.includes('playback') || u.includes('metadata'))) ||
+      (u.includes('amazon.') && (u.includes('playback') || u.includes('metadata')))
     );
   }
 
@@ -412,7 +468,7 @@
 
   // 1. Hook window.fetch
   if (origFetch) {
-    window.fetch = async function(...args) {
+    window.fetch = async function (...args) {
       const res = await origFetch.apply(this, args);
       try {
         const url = typeof args[0] === 'string' ? args[0] : (args[0]?.url || '');
@@ -420,14 +476,14 @@
           const clone = res.clone();
           clone.text().then(text => {
             if (text) processSubtitlePayload(url, text);
-          }).catch(() => {});
+          }).catch(() => { });
         } else if (isManifestUrl(url)) {
           const clone = res.clone();
           clone.json().then(obj => {
             if (obj) inspectManifestJson(obj);
-          }).catch(() => {});
+          }).catch(() => { });
         }
-      } catch {}
+      } catch { }
       return res;
     };
   }
@@ -437,13 +493,13 @@
     const origOpen = XMLHttpRequest.prototype.open;
     const origSend = XMLHttpRequest.prototype.send;
 
-    XMLHttpRequest.prototype.open = function(method, url) {
+    XMLHttpRequest.prototype.open = function (method, url) {
       this._ydhUrl = url;
       return origOpen.apply(this, arguments);
     };
 
-    XMLHttpRequest.prototype.send = function() {
-      this.addEventListener('load', function() {
+    XMLHttpRequest.prototype.send = function () {
+      this.addEventListener('load', function () {
         try {
           if (this._ydhUrl) {
             if (isSubtitleUrl(this._ydhUrl)) {
@@ -458,7 +514,7 @@
               } else if (rType === 'blob' && this.response instanceof Blob) {
                 this.response.text().then(text => {
                   if (text) processSubtitlePayload(this._ydhUrl, text);
-                }).catch(() => {});
+                }).catch(() => { });
               } else if (typeof this.response === 'string' && this.response) {
                 processSubtitlePayload(this._ydhUrl, this.response);
               }
@@ -469,22 +525,30 @@
                   const obj = JSON.parse(text);
                   inspectManifestJson(obj);
                 }
-              } catch {}
+              } catch { }
             }
           }
-        } catch {}
+        } catch { }
       });
       return origSend.apply(this, arguments);
     };
   }
 
-  // Listen for direct cue load requests from content.js
+  // Listen for direct cue load, handshake replay, and SPA reset requests from content.js
   window.addEventListener('message', (e) => {
-    if (e.source !== window || !e.data) return;
-    if (e.data.from === 'ydh_content' && e.data.action === 'parse_direct') {
+    if (e.source !== window || !e.data || e.data.from !== 'ydh_content') return;
+    if (e.data.action === 'parse_direct') {
       if (e.data.url && e.data.content) {
         processSubtitlePayload(e.data.url, e.data.content);
       }
+    } else if (e.data.action === 'interceptor_ready') {
+      for (const payload of bufferedTracks.values()) {
+        window.postMessage(payload, '*');
+      }
+    } else if (e.data.action === 'reset_tracks') {
+      bufferedTracks.clear();
+      lastFetchedTrSubtitleUrl = '';
+      lastFetchedEnSubtitleUrl = '';
     }
   });
 
